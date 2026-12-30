@@ -14,11 +14,14 @@ import os
 from pathlib import Path
 
 from localrun.checks import documents
+from localrun.static_scan.filetype import OFFICE_APPS
 
 DEFAULT_VALUES = [
     {"hive": "HKCU", "key": "Software\\Microsoft\\Office\\16.0\\Word\\Security", "name": "VBAWarnings",
      "type": 4, "value": 1},
     {"hive": "HKCU", "key": "Software\\Microsoft\\Office\\16.0\\Excel\\Security", "name": "VBAWarnings",
+     "type": 4, "value": 1},
+    {"hive": "HKCU", "key": "Software\\Microsoft\\Office\\16.0\\PowerPoint\\Security", "name": "VBAWarnings",
      "type": 4, "value": 1},
 ]
 
@@ -40,7 +43,7 @@ def macro_values(cfg) -> list[dict]:
 
 def enable_macros(cfg, reg, kind: str) -> list[str]:
     """Save the prior values, then set the override. Returns log lines."""
-    app = "Word" if kind.startswith("doc") else "Excel"
+    app = next((a for a, kinds in OFFICE_APPS.items() if kind in kinds), "")
     wanted = [v for v in macro_values(cfg) if f"\\{app}\\" in v["key"]] or macro_values(cfg)
     path = documents.macro_backup_path(cfg)
     if path.exists():

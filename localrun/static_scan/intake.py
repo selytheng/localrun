@@ -32,6 +32,11 @@ class Intake:
     size: int
     sha256: str
     type_check: TypeCheck
+    container: str = ""      # "C:\\x\\mail.zip > a\\b.exe" when the file came out of an archive
+
+    @property
+    def shown_path(self) -> str:
+        return self.container or str(self.original_path)
 
 
 def inspect(src: str | Path, max_size_mb: int = 512) -> TypeCheck:
@@ -74,14 +79,17 @@ def _hash(path: Path) -> str:
 
 
 def prepare_sample(src: str | Path, work_root: str | Path, type_check: TypeCheck,
-                   chosen_script_type: str | None = None, now: dt.datetime | None = None) -> Intake:
+                   chosen_script_type: str | None = None, now: dt.datetime | None = None,
+                   container: str = "") -> Intake:
     src = Path(src)
     if not type_check.accepted:
         raise IntakeError(type_check.rejected_reason or "Unsupported file.")
+    if type_check.is_container:
+        raise IntakeError("Choose a file inside the archive first.")
     effective = type_check.effective_type
     if type_check.needs_script_choice:
         if chosen_script_type not in SCRIPT_EXTENSIONS:
-            raise IntakeError("Choose a script type (bat, cmd, ps1, vbs or js).")
+            raise IntakeError(f"Choose a script type ({', '.join(SCRIPT_EXTENSIONS)}).")
         effective = chosen_script_type
         type_check.effective_type = effective
         type_check.needs_script_choice = False
@@ -102,4 +110,4 @@ def prepare_sample(src: str | Path, work_root: str | Path, type_check: TypeCheck
     if _hash(src) != copied_hash or _hash(dst) != copied_hash:
         raise IntakeError("The copy does not match the original (file changed while copying?).")
     return Intake(original_path=src, working_dir=folder, working_path=dst, safe_name=name,
-                  size=os.path.getsize(dst), sha256=copied_hash, type_check=type_check)
+                  size=os.path.getsize(dst), sha256=copied_hash, type_check=type_check, container=container)

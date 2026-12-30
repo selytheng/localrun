@@ -1,7 +1,7 @@
 """Write the report folder: report\\yyyymmddhhmmss-<file name>\\
 
 report.html (offline, scripts blocked by CSP), report.json, iocs.csv,
-network\\ (tshark capture, FakeNet-NG captures), logs\\ (Sysmon .evtx, Procmon
+screenshots\\, network\\ (tshark capture, FakeNet-NG captures), logs\\ (Sysmon .evtx, Procmon
 .pml, FakeNet-NG log, Autorunsc before/after, run log, events, memory scans,
 script blocks), static\\ (static scan results) and dropped_files.zip
 (7-Zip, AES-256, password "infected"). Dropped files are never copied
@@ -87,6 +87,8 @@ def write_report(cfg, results, scoring, meta: dict, run_dir: Path, static_dir: P
     run_dir = Path(run_dir)
     for src, dst in RUN_FILES:
         _copy(run_dir / src, folder / dst, copied, folder)
+    for shot in results.run.get("screenshots") or []:
+        _copy(run_dir / "screenshots" / shot["file"], folder / "screenshots" / shot["file"], copied, folder)
     fk = run_dir / "fakenet"
     if fk.is_dir():
         for pcap in sorted(fk.glob("*.pcap")):
@@ -108,6 +110,7 @@ def write_report(cfg, results, scoring, meta: dict, run_dir: Path, static_dir: P
                                         encoding="utf-8")
     (folder / "iocs.csv").write_text(iocs_csv(results.iocs), encoding="utf-8-sig")
     static_body = static_html.replace("<html><body>", "").replace("</body></html>", "")
-    (folder / "report.html").write_text(rhtml.report_page(results, scoring, meta, static_body, all_files),
+    (folder / "report.html").write_text(rhtml.report_page(results, scoring, meta, static_body, all_files,
+                                                          run_dir / "screenshots"),
                                         encoding="utf-8")
     return folder

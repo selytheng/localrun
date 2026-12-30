@@ -33,6 +33,11 @@ tools\
   pe-sieve\pe-sieve64.exe
   hollows_hunter\hollows_hunter64.exe
   SumatraPDF\SumatraPDF.exe     (optional portable PDF reader, for .pdf files)
+  innounp\innounp.exe           (optional: unpacks Inno Setup installers in the static scan)
+  innoextract\innoextract.exe   (optional: the same, used when innounp is missing or fails)
+
+For NSIS installers, msi and iso files 7-Zip must be 7z.exe together with 7z.dll; the
+standalone 7za.exe cannot read them.
 
 The folder names above are looked at first (they are the "local:" entries in
 config\tools.yaml). If a tool is somewhere else inside tools\ (up to 3 folder

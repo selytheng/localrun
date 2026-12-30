@@ -12,6 +12,7 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import mmap
 import os
 import shutil
 import threading
@@ -22,6 +23,7 @@ from typing import Callable
 
 from localrun import paths
 from localrun.checks.models import CheckReport
+from localrun.checks.tools import find_tool
 from localrun.checks.yara_rules import YARA_EXTERNALS, compile_files, rule_files
 from localrun.detection.scoring import ScoringConfig
 from localrun.detection.static_rules import StaticRules
@@ -32,16 +34,16 @@ from localrun.static_scan import pdf as pdfmod
 from localrun.static_scan import scripts as scriptmod
 from localrun.static_scan import tools_run
 from localrun.static_scan.analysis import FAILED, OK, SKIPPED, StaticAnalysis, StepResult, analyze
-from localrun.static_scan.filetype import SCRIPT_EXTENSIONS, _looks_like_text, detect_type
+from localrun.static_scan.filetype import (BINARY_KINDS, OFFICE_KINDS, SCRIPT_EXTENSIONS, _looks_like_text, detect_type,
+                                           file_extension)
 from localrun.static_scan.pe_info import analyze_pe, code_size
-from localrun.static_scan.textutil import extract_strings, file_entropy
+from localrun.static_scan.textutil import FoundString, extract_strings, file_entropy
 from localrun.util import proc
 
 log = logging.getLogger(__name__)
 
 PE_KINDS = ("exe", "dll")
 PACKAGE_KINDS = ("msi", "msix")
-OFFICE_KINDS = ("docx", "docm", "xlsx", "xlsm")
 ALL = None  # every kind
 
 
@@ -144,23 +146,45 @@ def yara_scan(rules, path: Path, timeout: int, label: str, kind: str = "") -> li
 
 def step_hashes(ctx: ScanContext, timeout: int):
     h = {"md5": hashlib.md5(), "sha1": hashlib.sha1(), "sha256": hashlib.sha256()}
-    size = 0
+    size, padding, previous = 0, 0, b""
     with open(ctx.sample, "rb") as f:
         for block in iter(lambda: f.read(4 * 1024 * 1024), b""):
             size += len(block)
+            for i in range(0, len(block), 65536):      # empty or repeated 64 KB pieces
+                piece = block[i:i + 65536]
+                if piece == previous or piece.count(piece[:1]) == len(piece):
+                    padding += len(piece)
+                previous = piece
             for x in h.values():
                 x.update(block)
     out = {k: v.hexdigest() for k, v in h.items()}
     out["size"] = size
+    out["padding"] = padding
     out["entropy"] = round(file_entropy(ctx.sample), 3)
     return out
 
 
+class StringList(list):
+    not_read = 0      # bytes in the middle of a big file that were not searched
+
+
 def step_strings(ctx: ScanContext, timeout: int):
-    max_mb = int(ctx.cfg.get("static_scan", "strings_max_mb", default=64))
+    """The start of the file and its end; big files hide their data in the end."""
+    mb = 1024 * 1024
+    head_max = int(ctx.cfg.get("static_scan", "strings_max_mb", default=64)) * mb
+    tail_max = int(ctx.cfg.get("static_scan", "strings_tail_mb", default=16)) * mb
+    size = os.path.getsize(ctx.sample)
     with open(ctx.sample, "rb") as f:
-        data = f.read(max_mb * 1024 * 1024)
-    return extract_strings(data, min_len=6)
+        out = StringList(extract_strings(f.read(head_max), min_len=6))
+        if size > head_max and tail_max > 0:
+            start = max(head_max, size - tail_max)
+            out.not_read = start - head_max
+            f.seek(start)
+            out += [FoundString(s.offset + start, s.text, s.encoding)
+                    for s in extract_strings(f.read(tail_max), min_len=6, limit=100000)]
+        else:
+            out.not_read = max(0, size - head_max)
+    return out
 
 
 def step_yara(ctx: ScanContext, timeout: int):
@@ -206,7 +230,7 @@ def step_die(ctx: ScanContext, timeout: int):
 
 def step_office(ctx: ScanContext, timeout: int):
     try:
-        return officemod.analyze_office(ctx.sample)
+        return officemod.analyze_office(ctx.sample, ctx.kind)
     except Exception as exc:  # noqa: BLE001
         raise tools_run.ToolError(f"oletools could not read the document: {exc}") from exc
 
@@ -243,9 +267,74 @@ def step_script(ctx: ScanContext, timeout: int):
     return {"text": scriptmod.read_text(ctx.sample), "type": ctx.kind}
 
 
+# What 7-Zip calls the formats of self-extracting installers (a plain program is only "pe").
+INSTALLER_FORMATS = ("nsis", "7z", "zip", "cab", "rar", "rar5", "compound")
+INSTALLER_MARKS = {"inno setup": b"Inno Setup Setup Data (", "nsis": b"\xef\xbe\xad\xdeNullsoftInst"}
+# Files in a package that hold the real payload: cabinets, 7z archives and, in programs, an msi.
+NESTED_KINDS = {b"MSCF": "cab", b"7z\xbc\xaf": "7z", b"\xd0\xcf\x11\xe0": "msi"}
+MAX_NESTING = 3
+FIRST_EXTENSIONS = set(BINARY_KINDS + SCRIPT_EXTENSIONS) | {"cab", "7z", "sys", "scr", "com", "cpl", "ocx", "jar", "py",
+                                                            "psm1", "reg", "inf", "url"}
+LAST_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "bmp", "ico", "svg", "webp", "ttf", "otf", "woff", "woff2", "wav", "mp3",
+                   "mp4", "ogg", "avi", "css", "html", "htm", "txt", "md", "rtf", "xml", "json", "po", "mo", "resx",
+                   "pdb", "map", "pak", "dat"}
+
+
+def _rank(name: str, kind: str = "") -> int:
+    """0 = program, script or document; 2 = known data; 1 = anything else (names in an msi often have no
+    extension, so unknown comes before known data)."""
+    if kind in BINARY_KINDS or kind in SCRIPT_EXTENSIONS:
+        return 0
+    ext = file_extension(name)
+    return 2 if ext in LAST_EXTENSIONS else 0 if ext in FIRST_EXTENSIONS else 1
+
+
+def pick_entries(files: list[dict], max_files: int, max_bytes: int) -> tuple[list[dict], list[dict]]:
+    """(files to unpack, files left out): programs and scripts first, up to the limits."""
+    taken, left_out, total = [], [], 0
+    for e in sorted(files, key=lambda x: _rank(x["path"])):
+        if len(taken) < max_files and total + e["size"] <= max_bytes:
+            taken.append(e)
+            total += e["size"]
+        else:
+            left_out.append(e)
+    return taken, left_out
+
+
+def installer_by_mark(path: Path) -> str:
+    """The kind of an installer that 7-Zip did not recognize, or ""."""
+    with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        return next((name for name, mark in INSTALLER_MARKS.items() if m.find(mark) >= 0), "")
+
+
+def _unpack_inno(ctx: ScanContext, dest: Path, timeout: int, problems: list[str]) -> bool:
+    """Inno Setup needs an extra tool (7-Zip cannot read it). True if the files were unpacked."""
+    found = {}
+    if hasattr(ctx.cfg, "tool_spec"):
+        found = {t: find_tool(ctx.cfg, t)[0] for t in ("innounp", "innoextract") if ctx.cfg.tool_spec(t)}
+    commands = {"innounp": lambda exe: [exe, "-x", "-b", f"-d{dest}", str(ctx.sample)],
+                "innoextract": lambda exe: [exe, "-s", "-d", str(dest), str(ctx.sample)]}
+    errors = []
+    for tool_id, exe in found.items():
+        if not exe:
+            continue
+        shutil.rmtree(dest, ignore_errors=True)
+        dest.mkdir(parents=True)
+        res = proc.run(commands[tool_id](exe), timeout=timeout)
+        if res.ok and any(p.is_file() for p in dest.rglob("*")):
+            return True
+        errors.append(f"{tool_id} could not unpack it (is this Inno Setup version too new for it?): "
+                      + (tools_run.output_tail(res.output, 1) or "no output"))
+    problems.append("This is an Inno Setup installer and its files were not unpacked. "
+                    + (" ".join(errors) if errors else "Optional: put innounp or innoextract in the tools folder "
+                                                       "(see tools\\README.txt) and scan again."))
+    return False
+
+
 def step_archive(ctx: ScanContext, timeout: int):
-    """List and extract an msi / msix with 7-Zip (nothing is run), then
-    scan the extracted files with YARA, strings and the evasion rules."""
+    """List and extract an msi / msix or a self-extracting installer with 7-Zip
+    (nothing is run), then scan the extracted files with YARA, strings and the
+    evasion rules. Over the limits, programs and scripts are taken first."""
     scfg = ctx.cfg.get("static_scan", default={}) or {}
     max_files = int(scfg.get("archive_max_files", 2000))
     max_total = int(scfg.get("archive_max_total_mb", 1024)) * 1024 * 1024
@@ -253,6 +342,7 @@ def step_archive(ctx: ScanContext, timeout: int):
     exe = ctx.tool("7zip")
     deadline = time.monotonic() + timeout
     problems: list[str] = []
+    is_program = ctx.kind in PE_KINDS
 
     def remaining() -> int:
         left = int(deadline - time.monotonic())
@@ -260,20 +350,24 @@ def step_archive(ctx: ScanContext, timeout: int):
             raise tools_run.ToolError("Package scan timed out.", timed_out=True)
         return left
 
-    entries = tools_run.run_7z_list(exe, ctx.sample, remaining())
-    files = [e for e in entries if not e["folder"]]
-    total = sum(e["size"] for e in files)
     out_root = ctx.out_dir / "extracted"
     shutil.rmtree(out_root, ignore_errors=True)
-    result = {"entries": entries, "extracted": [], "problems": problems, "string_entries": [], "texts": [],
-              "yara_matches": [], "evasion_matches": []}
-    if len(files) > max_files or total > max_total:
-        problems.append(f"The package is too big to extract ({len(files)} files, {total // (1024 * 1024)} MB; "
-                        f"limits {max_files} files / {max_total // (1024 * 1024)} MB in config.yaml static_scan).")
-        return result
+    result = {"format": ctx.kind, "entries": [], "extracted": [], "problems": problems, "string_entries": [],
+              "texts": [], "yara_matches": [], "evasion_matches": []}
+    budget = {"files": max_files, "bytes": max_total}
+    left_out: list[str] = []
+    seen_files = 0
 
-    def extract(archive: Path, dest: Path, label: str) -> None:
-        res = proc.run([exe, "x", "-y", "-pLocalRun-no-password", f"-o{dest}", str(archive)], timeout=remaining())
+    def extract(archive: Path, dest: Path, label: str, names: list[str] | None = None) -> None:
+        args = [exe, "x", "-y", f"-p{tools_run.NO_PASSWORD}", f"-o{dest}"]
+        listing = ctx.out_dir / "extract_list.txt"
+        if names is not None:
+            listing.write_text("\n".join(names), encoding="utf-8")
+            args += ["-spd", "-scsUTF-8", f"-i@{listing}"]      # -spd: names are not wildcard patterns
+        try:
+            res = proc.run([*args, str(archive)], timeout=remaining())
+        finally:
+            listing.unlink(missing_ok=True)
         if res.timed_out:
             raise tools_run.ToolError(f"7-Zip timed out extracting {label}.", timed_out=True)
         if not res.started:
@@ -286,43 +380,129 @@ def step_archive(ctx: ScanContext, timeout: int):
         if "Wrong password" in text or "encrypted" in text.lower():
             problems.append(f"{label} is password-protected; its files could not be extracted.")
             return
-        raise tools_run.ToolError(f"7-Zip could not extract {label} (exit code {res.returncode}):\n"
-                                  f"{text.strip()[-1500:]}")
+        message = f"7-Zip could not extract {label} (exit code {res.returncode}):\n{text.strip()[-1500:]}"
+        if is_program:     # a damaged or unusual installer: say so, but keep the rest of the scan
+            problems.append(message)
+            return
+        raise tools_run.ToolError(message)
 
-    extract(ctx.sample, out_root / "package", ctx.original_name)
-    # Cabinet files inside an msi hold the real payload: extract them one level deep.
-    for cab in list((out_root / "package").rglob("*")):
-        if cab.is_file():
-            with open(cab, "rb") as f:
-                if f.read(4) == b"MSCF":
-                    extract(cab, out_root / "cab" / cab.name, f"cabinet {cab.name}")
+    def unpack(archive: Path, dest: Path, label: str, entries: list[dict]) -> None:
+        nonlocal seen_files
+        files = [e for e in entries if not e["folder"]]
+        seen_files += len(files)
+        taken, skipped = pick_entries(files, budget["files"], budget["bytes"])
+        budget["files"] -= len(taken)
+        budget["bytes"] -= sum(e["size"] for e in taken)
+        left_out.extend(e["path"] for e in skipped)
+        if taken or not files:
+            extract(archive, dest, label, [e["path"] for e in taken] if skipped else None)
+
+    try:
+        formats, entries = tools_run.run_7z_list(exe, ctx.sample, remaining())
+    except tools_run.ToolError as exc:
+        if not is_program or exc.timed_out:
+            raise
+        formats, entries = [], []           # 7-Zip cannot read it: not an installer it knows
+    package = out_root / "package"
+    if is_program:
+        known = [f for f in formats if f in INSTALLER_FORMATS]
+        mark = "" if known else installer_by_mark(ctx.sample)
+        if known:
+            result["format"] = known[-1]
+        elif mark == "inno setup":
+            result["format"] = mark
+            if not _unpack_inno(ctx, package, remaining(), problems):
+                return result
+            entries = []
+        else:
+            result["format"] = mark         # "": a normal program
+            if mark:
+                problems.append("This is an NSIS installer that this 7-Zip could not unpack, so the files inside were not "
+                                "checked. The standalone 7za.exe cannot read NSIS: use 7z.exe together with 7z.dll.")
+            return result
+    result["entries"] = entries
+    if result["format"] != "inno setup":
+        unpack(ctx.sample, package, ctx.original_name, entries)
+    # Unpack the archives inside (an msi keeps its files in cabinets).
+    folders = [package]
+    for _level in range(MAX_NESTING):
+        found = []
+        for folder in folders:
+            for p in sorted(folder.rglob("*")):
+                if not p.is_file():
+                    continue
+                try:
+                    with open(p, "rb") as f:
+                        nested = NESTED_KINDS.get(f.read(4), "")
+                    if not nested or (nested == "msi" and (not is_program or detect_type(p).kind != "msi")):
+                        continue
+                    budget["bytes"] += p.stat().st_size      # only its contents count
+                except OSError:
+                    continue                                 # reported below
+                dest = out_root / ("cab" if nested == "cab" else "inner") / p.name
+                n = 1
+                while dest.exists():
+                    n += 1
+                    dest = dest.with_name(f"{p.name}-{n}")
+                label = f"{'cabinet' if nested == 'cab' else 'inner archive'} {p.name}"
+                try:
+                    inner = tools_run.run_7z_list(exe, p, remaining())[1]
+                except tools_run.ToolError as exc:
+                    if exc.timed_out:
+                        raise
+                    problems.append(f"7-Zip could not read {label}.")
+                    continue
+                unpack(p, dest, label, inner)
+                found.append(dest)
+        folders = [d for d in found if d.exists()]
+        if not folders:
+            break
+    if left_out:
+        examples = ", ".join(left_out[:5]) + (", ..." if len(left_out) > 5 else "")
+        problems.append(f"{len(left_out)} of {seen_files} files were not unpacked (limits {max_files} files / "
+                        f"{max_total // (1024 * 1024)} MB in config.yaml static_scan). Programs and scripts were taken "
+                        f"first. Left out: {examples}")
 
     fr, er = forge_rules(ctx.cfg), evasion_rules(ctx.cfg)
-    scanned = 0
-    all_files = sorted(p for p in out_root.rglob("*") if p.is_file())
-    for p in all_files:
-        rel = p.relative_to(out_root).as_posix()
-        info = {"path": rel, "size": p.stat().st_size, "kind": "", "sha256": ""}
-        result["extracted"].append(info)
-        if scanned >= max_scan:
+    todo = []
+    for p in out_root.rglob("*"):
+        if not p.is_file():
             continue
-        scanned += 1
+        rel = p.relative_to(out_root).as_posix()
         try:
-            info["kind"] = detect_type(p).kind
+            info = {"path": rel, "size": p.stat().st_size, "kind": detect_type(p).kind, "sha256": ""}
+        except OSError as exc:  # e.g. a path longer than 260 characters
+            info = {"path": rel, "size": 0, "kind": "unreadable", "sha256": ""}
+            problems.append(f"Could not read extracted file {rel}: {exc}")
+        todo.append((_rank(p.name, info["kind"]), rel, p, info))
+    todo.sort(key=lambda t: t[:2])
+    result["extracted"] = [info for *_, info in todo]
+    readable = [t for t in todo if t[3]["kind"] != "unreadable"]
+    scanned = 0
+    for _r, rel, p, info in readable[:max_scan]:
+        label = f"extracted {rel}"
+        try:
+            remaining()
             h = hashlib.sha256()
             with open(p, "rb") as f:
                 head = f.read(64 * 1024 * 1024)
                 h.update(head)
                 for block in iter(lambda: f.read(4 * 1024 * 1024), b""):
                     h.update(block)
-        except OSError as exc:  # e.g. a path longer than 260 characters
-            info["kind"] = "unreadable"
+            info["sha256"] = h.hexdigest()
+            found_yara = yara_scan(fr, p, remaining(), label, info["kind"])
+            result["evasion_matches"] += yara_scan(er, p, remaining(), label, info["kind"])
+            result["yara_matches"] += found_yara
+        except OSError as exc:
             problems.append(f"Could not read extracted file {rel}: {exc}")
             continue
-        info["sha256"] = h.hexdigest()
-        label = f"extracted {rel}"
-        result["yara_matches"] += yara_scan(fr, p, remaining(), label, info["kind"])
-        result["evasion_matches"] += yara_scan(er, p, remaining(), label, info["kind"])
+        except tools_run.ToolError as exc:
+            if not exc.timed_out or not scanned:
+                raise
+            problems.append(f"Time limit reached: {scanned} of {len(readable)} unpacked files were scanned, programs "
+                            "and scripts first. Raise \"Timeout x\" and scan again to see the rest.")
+            break
+        scanned += 1
         if _looks_like_text(head[:4096]) and len(head) <= 8 * 1024 * 1024:
             result["texts"].append((scriptmod.decode_bytes(head), label))
         else:
@@ -330,8 +510,8 @@ def step_archive(ctx: ScanContext, timeout: int):
                 result["string_entries"].append((s.text, f"{label} offset 0x{s.offset:X}"))
                 if len(result["string_entries"]) >= 300000:
                     break
-    if len(all_files) > max_scan:
-        problems.append(f"Only the first {max_scan} of {len(all_files)} extracted files were scanned "
+    if len(readable) > max_scan and scanned >= max_scan:
+        problems.append(f"Only {max_scan} of {len(readable)} unpacked files were scanned, programs and scripts first "
                         "(config.yaml static_scan archive_max_scanned_files).")
     return result
 
@@ -346,7 +526,7 @@ STEPS: list[StepDef] = [
     StepDef("die", "Detect It Easy", PE_KINDS + PACKAGE_KINDS, step_die, "die", tool="die"),
     StepDef("capa", "capa", PE_KINDS, step_capa, "capa", tool="capa"),
     StepDef("floss", "FLOSS", PE_KINDS, step_floss, "floss", tool="floss"),
-    StepDef("archive", "Package contents (7-Zip)", PACKAGE_KINDS, step_archive, "7zip_extract", tool="7zip"),
+    StepDef("archive", "Package / installer contents (7-Zip)", PACKAGE_KINDS + ("exe",), step_archive, "7zip_extract", tool="7zip"),
     StepDef("office", "Macros and auto-run triggers (oletools)", OFFICE_KINDS, step_office, "office_analysis"),
     StepDef("pdfid", "pdfid", ("pdf",), step_pdfid, "pdfid", tool="pdfid"),
     StepDef("pdf_streams", "PDF streams and JavaScript", ("pdf",), step_pdf_streams, "pdf_analysis"),
@@ -577,7 +757,7 @@ class StaticScanner:
         a = self.analysis
         doc = {
             "generated": dt.datetime.now().isoformat(timespec="seconds"),
-            "sample": {"original_path": str(self.intake.original_path), "working_path": str(self.intake.working_path),
+            "sample": {"original_path": self.intake.shown_path, "working_path": str(self.intake.working_path),
                        "type": self.kind},
             "steps": {k: {"name": s.name, "status": s.status, "error": s.error, "timed_out": s.timed_out,
                           "seconds": s.seconds, "timeout": s.timeout,

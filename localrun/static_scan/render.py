@@ -115,7 +115,7 @@ def render(scanner) -> str:
     hs = data.get("hashes") or {}
     tc = scanner.intake.type_check
     h("<h3>File</h3>")
-    h(_kv([("Selected file", scanner.intake.original_path), ("Working copy", scanner.intake.working_path),
+    h(_kv([("Selected file", scanner.intake.shown_path), ("Working copy", scanner.intake.working_path),
            ("Type", f"{tc.type_info.description} (treated as .{tc.effective_type})"),
            ("Size", f"{hs.get('size', scanner.intake.size):,} bytes"), ("MD5", hs.get("md5")),
            ("SHA1", hs.get("sha1")), ("SHA256", hs.get("sha256")), ("Entropy (whole file)", hs.get("entropy"))]))
@@ -165,8 +165,8 @@ def render(scanner) -> str:
 
     # ------------------------------------------------------------ packages
     arc = data.get("archive")
-    if arc:
-        h("<h3>Package contents (extracted with 7-Zip, not run)</h3>")
+    if arc and arc.get("format", "package"):      # empty: a program that is not an installer
+        h(f"<h3>Package contents ({e(arc.get('format', 'package'))}; unpacked, not run)</h3>")
         if arc.get("problems"):
             h(_ul(arc["problems"]))
         h(_table(["Path", "Size", "Type", "SHA256"],
@@ -189,6 +189,12 @@ def render(scanner) -> str:
             h(_table(["Part", "Type", "Target"], [[r["part"], r["type"], r["target"]] for r in off.external_relationships]))
         if off.dde:
             h("<p><b>DDE</b></p>" + _ul(off.dde))
+        if off.run_actions:
+            h("<p><b>Slides that start a program</b></p>" + _ul(off.run_actions))
+        if off.embedded:
+            h("<p><b>Files and objects inside the document</b> (not opened)</p>")
+            h(_table(["Where", "Name", "Type", "Size", "SHA256"],
+                     [[x.where, x.name, x.kind, f"{x.size:,}" if x.size else "", x.sha256] for x in off.embedded]))
         for m in off.macros[:20]:
             h(f"<p><b>Macro {e(m.stream or m.name)}</b> ({m.code.count(chr(10)) + 1} lines)</p>")
             h(f"<pre>{e(m.code[:6000])}{'...' if len(m.code) > 6000 else ''}</pre>")

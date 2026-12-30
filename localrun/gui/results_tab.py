@@ -1,6 +1,6 @@
-"""Tab 5 - results of the run (STEP 7): Summary, Process tree, Files,
-Registry & persistence, Network, Detections (severity filter), IOCs and
-Events (Background hidden by default). Every value is escaped (HTML views
+"""Tab 5 - results of the run (STEP 7): Summary, ATT&CK, Timeline, Screenshots,
+Process tree, Files, Registry & persistence, Network, Detections (severity
+filter), IOCs and Events (Background hidden by default). Every value is escaped (HTML views
 never open links or load resources)."""
 
 from __future__ import annotations
@@ -46,6 +46,12 @@ class ResultsTab(QWidget):
         self.tabs = QTabWidget()
         self.summary = browser()
         self.tabs.addTab(self.summary, "Summary")
+        self.attack = browser()
+        self.tabs.addTab(self.attack, "ATT&&CK")
+        self.timeline = browser()
+        self.tabs.addTab(self.timeline, "Timeline")
+        self.shots = browser()
+        self.tabs.addTab(self.shots, "Screenshots")
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Process", "PID", "Severity", "How it is linked", "User", "Integrity",
                                    "Started (UTC)", "Ended", "Path", "Command line"])
@@ -127,6 +133,10 @@ class ResultsTab(QWidget):
         if final.rules_error:
             notes = f"<p><font color='#b00020'><b>{html.escape(final.rules_error)}</b></font></p>"
         self.summary.setHtml(page(notes + rhtml.summary(res, sc, meta)))
+        self.attack.setHtml(page(rhtml.attack(res, sc)))
+        self.timeline.setHtml(page(rhtml.timeline(res, sc)))
+        self.shots.setHtml(page(rhtml.screenshots(res, session.run_dir / "screenshots", "900")
+                                or "<p>No screenshots were taken.</p>"))
         self._fill_tree(res, sc)
         self.files.setHtml(page(rhtml.files(res, sc)))
         self.registry.setHtml(page(rhtml.registry(res, sc)))

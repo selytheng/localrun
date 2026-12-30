@@ -1,7 +1,10 @@
 """Process Monitor: raw PML during the run, CSV export after Stop.
 
-Only file writes, renames, deletes, and reads of browser password and other
-credential files are kept, matched to Sample processes by PID and time.
+Only file writes, renames, deletes, and accesses to browser password and other
+credential files are kept, matched to Sample processes by PID and time. An
+access is a "credential read" when the file was read or opened for reading,
+and a "credential lookup" when nothing was read (the file does not exist, the
+open failed, or only its attributes were queried).
 """
 
 from __future__ import annotations
@@ -19,6 +22,10 @@ from localrun.util import proc
 WRITE_OPS = {"WriteFile": "write", "SetRenameInformationFile": "rename", "SetRenameInformationEx": "rename",
              "SetDispositionInformationFile": "delete", "SetDispositionInformationEx": "delete"}
 READ_OPS = {"ReadFile", "CreateFile", "QueryOpen"}
+CREDENTIAL_READ, CREDENTIAL_LOOKUP = "credential read", "credential lookup"
+# CreateFile detail: "Desired Access: Generic Read, Disposition: Open, Options: ..."
+_DESIRED_ACCESS = re.compile(r"(?i)desired access:\s*(.*?)(?:,\s*disposition:|$)")
+_READ_ACCESS = re.compile(r"(?i)generic (read|all)|read data|all access|maximum allowed")
 
 DEFAULT_CREDENTIAL_PATTERNS = [
     r"\\Google\\Chrome\\User Data\\.*\\(Login Data|Cookies|Web Data|Local State)$",
@@ -40,7 +47,7 @@ class ProcmonEntry:
     process: str
     pid: int
     operation: str
-    action: str                    # write / rename / delete / credential read
+    action: str                    # write / rename / delete / credential read / credential lookup
     path: str
     result: str
     detail: str
@@ -73,6 +80,17 @@ def parse_time_of_day(text: str, day: dt.date, utc_offset: dt.timedelta) -> dt.d
     return local - utc_offset
 
 
+def credential_action(op: str, result: str, detail: str) -> str:
+    """Was the credential file read, or only looked for?"""
+    if (result or "SUCCESS").strip().upper() != "SUCCESS" or op == "QueryOpen":
+        return CREDENTIAL_LOOKUP
+    if op == "CreateFile":
+        m = _DESIRED_ACCESS.search(detail or "")
+        if m and not _READ_ACCESS.search(m.group(1)):
+            return CREDENTIAL_LOOKUP      # opened for its attributes only
+    return CREDENTIAL_READ
+
+
 def parse_csv(text: str, day: dt.date, utc_offset: dt.timedelta, credential_patterns: list[str] | None = None,
               run_start: dt.datetime | None = None) -> list[ProcmonEntry]:
     pats = [re.compile(p, re.I) for p in (credential_patterns or DEFAULT_CREDENTIAL_PATTERNS)]
@@ -84,7 +102,7 @@ def parse_csv(text: str, day: dt.date, utc_offset: dt.timedelta, credential_patt
         if op in WRITE_OPS:
             action = WRITE_OPS[op]
         elif op in READ_OPS and any(p.search(path) for p in pats):
-            action = "credential read"
+            action = credential_action(op, row.get("Result") or "", row.get("Detail") or "")
         else:
             continue
         when = parse_time_of_day(row.get("Time of Day", ""), day, utc_offset)
@@ -112,6 +130,12 @@ def match_to_processes(entries: list[ProcmonEntry], procs: list, stop_time: dt.d
         for p in by_pid.get(e.pid, []):
             start = (p.injected_at or p.start)
             end = p.end or stop_time
+            windows = getattr(p, "windows", None)
+            if windows is not None and p.origin != "Injected by sample":
+                # the Windows Installer service: only while it works for the sample
+                if e.time is None or not any(w.covers(e.time) for w in windows):
+                    continue
+                start = start or e.time
             if e.time is None or start is None:
                 continue
             if start - tol <= e.time <= (end + tol if end else e.time):
@@ -179,4 +203,4 @@ def local_utc_offset() -> dt.timedelta:
     return dt.timedelta(seconds=-(time.altzone if time.localtime().tm_isdst > 0 else time.timezone))
 
 
-__all__ = ["Procmon", "ProcmonEntry", "parse_csv", "parse_time_of_day", "match_to_processes", "local_utc_offset"]
+__all__ = ["Procmon", "ProcmonEntry", "credential_action", "parse_csv", "parse_time_of_day", "match_to_processes", "local_utc_offset"]

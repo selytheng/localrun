@@ -10,6 +10,11 @@ LocalRun's own processes are recognized by the PID and start time recorded
 when LocalRun started them (turned into their ProcessGuid by event 1), never
 by name. They and their children are always Background, except the ROOT.
 
+The Windows Installer service (msiexec.exe /V) does the work of an MSI install
+for a client process, so it is linked only for the time it works for the
+sample: while a Sample msiexec.exe client runs, or, when a program calls the
+Windows Installer directly, from the service's start until the sample ends.
+
 Pure Python: fed with parsed SysmonEvent objects, unit tested anywhere.
 """
 
@@ -39,6 +44,19 @@ DEFAULT_INJECTION_ACCESS = [
 
 
 @dataclass
+class Window:
+    """A time span in which the Windows Installer service works for the sample."""
+    start: dt.datetime | None
+    end: dt.datetime | None = None      # None: still open
+    client: str = ""                    # ProcessGuid of the msiexec client ('' = linked by timing)
+
+    def covers(self, when: dt.datetime | None) -> bool:
+        if when is None:
+            return self.end is None
+        return (self.start is None or when >= self.start) and (self.end is None or when <= self.end)
+
+
+@dataclass
 class ProcInfo:
     guid: str
     pid: int
@@ -47,6 +65,7 @@ class ProcInfo:
     parent_guid: str = ""
     parent_pid: int = 0
     parent_image: str = ""
+    parent_command_line: str = ""
     user: str = ""
     integrity: str = ""
     start: dt.datetime | None = None
@@ -57,6 +76,10 @@ class ProcInfo:
     seen_start: bool = False       # event 1 seen during the run
     injected_at: dt.datetime | None = None
     events: int = 0
+    windows: list[Window] | None = None   # only for the Windows Installer service, see Window
+
+    def linked_at(self, when: dt.datetime | None) -> bool:
+        return self.windows is None or any(w.covers(when) for w in self.windows)
 
     @property
     def name(self) -> str:
@@ -208,6 +231,21 @@ def parse_task_create(cmdline: str) -> tuple[str, str] | None:
 
 
 SERVICE_IMAGE_RE = re.compile(r"(?i)\\services\\([^\\]+)\\imagepath$")
+INSTALLER_SERVICE_RE = re.compile(r"(?i)(^|\s)[/-]v(\s|$)")
+SYSTEM_MSIEXEC_RE = re.compile(r"(?i)\\(system32|syswow64)\\msiexec\.exe$")
+INSTALLER_GRACE = dt.timedelta(seconds=5)     # the service finishes a moment after its client
+
+
+def is_installer_service(image: str, command_line: str) -> bool:
+    return base_name(image).lower() == "msiexec.exe" and bool(INSTALLER_SERVICE_RE.search(command_line or ""))
+
+
+def is_task_scheduler(image: str, command_line: str) -> bool:
+    """svchost.exe -k netsvcs -p -s Schedule; on small VMs all netsvcs services share one svchost (no -s)."""
+    if base_name(image).lower() != "svchost.exe":
+        return False
+    m = re.search(r"(?i)\s-s\s+(\S+)", command_line or "")
+    return m.group(1).lower() == "schedule" if m else bool(re.search(r"(?i)-k\s+netsvcs\b", command_line or ""))
 
 
 # ---------------------------------------------------------------- tracker
@@ -229,6 +267,11 @@ class ProcessTracker:
         self.tasks: dict[str, tuple[str, str]] = {}       # program -> (task name, created by)
         self.wmi_consumers: dict[str, str] = {}           # program -> consumer name
         self.notes: list[str] = []                        # link facts found (for the report)
+        self.sample_path = ""                             # the sample file itself (lower case)
+        self.written: dict[str, str] = {}                 # file written by the sample (lower case) -> by whom
+        self.api_services: dict[str, str] = {}            # service name -> image path written by services.exe
+        self.install_windows: list[Window] = []           # when the Windows Installer works for the sample
+        self.msi_written = ""                             # last .msi file the sample wrote
 
     # -------------------------------------------------------- registration
     def set_root(self, pid: int, created: dt.datetime) -> None:
@@ -257,6 +300,8 @@ class ProcessTracker:
             return BACKGROUND
         if p.origin == INJECTED:
             return SAMPLE if (p.injected_at is None or when is None or when >= p.injected_at) else BACKGROUND
+        if p.origin == LINKED and not p.linked_at(when):
+            return BACKGROUND
         return p.origin
 
     def is_sample_actor(self, guid: str, when: dt.datetime | None) -> bool:
@@ -270,9 +315,10 @@ class ProcessTracker:
 
     def remaining(self) -> list[ProcInfo]:
         """Sample and linked processes started during the run that have not
-        ended (candidates for the kill question at Stop)."""
+        ended (candidates for the kill question at Stop). The Windows
+        Installer service is part of Windows and is never offered."""
         return [p for p in self.procs.values()
-                if p.origin in (SAMPLE, LINKED) and p.seen_start and p.end is None]
+                if p.origin in (SAMPLE, LINKED) and p.seen_start and p.end is None and p.windows is None]
 
     def tree(self) -> list[tuple[ProcInfo, int]]:
         """Shown processes in tree order: (process, depth). ROOT first."""
@@ -340,6 +386,7 @@ class ProcessTracker:
         p.parent_guid = norm_guid(ev.get("ParentProcessGuid"))
         p.parent_pid = to_int(ev.get("ParentProcessId"))
         p.parent_image = ev.get("ParentImage")
+        p.parent_command_line = ev.get("ParentCommandLine")
         p.user = ev.get("User")
         p.integrity = ev.get("IntegrityLevel")
         p.start = ev.time
@@ -364,7 +411,11 @@ class ProcessTracker:
                 return p
 
         parent = self.procs.get(p.parent_guid)
-        if parent is not None:
+        if (parent is not None and parent.windows is not None) or is_installer_service(
+                p.parent_image, self._parent_cmdline(p)):
+            if self._link_installer_child(p):
+                return p
+        elif parent is not None:
             porigin = self.origin_at(parent.guid, p.start)
             if porigin == SAMPLE and parent.origin == SAMPLE:
                 p.origin = SAMPLE
@@ -388,20 +439,101 @@ class ProcessTracker:
             p.origin = OWN
             return p
 
+        if is_installer_service(p.image, p.command_line):
+            self._adopt_installer(p, p.start)
+            return p
         if p.start is not None and p.start < self.run_start:
             return p
         self._apply_link_rules(p)
         return p
+
+    # ---------------------------------------------- Windows Installer service
+    def _adopt_installer(self, p: ProcInfo, when: dt.datetime | None) -> None:
+        """p is the Windows Installer service. Link it if it works for the sample now."""
+        p.windows = self.install_windows
+        if p.linked_at(when):
+            self._link(p, LINKED, "msi: the Windows Installer service, doing the sample's install")
+        elif when is not None and when >= self.run_start and self.sample_alive():
+            # no msiexec client: a program that calls the Windows Installer itself
+            if self.msi_written:
+                self.install_windows.append(Window(when))
+                self._link(p, LINKED, f"timing: the Windows Installer service worked after the sample wrote "
+                                      f"{self.msi_written}")
+            elif p.seen_start:
+                self._link(p, POSSIBLY, "the Windows Installer service started while the sample was running")
+
+    def _open_install(self, client: ProcInfo) -> None:
+        """A Sample msiexec.exe client started: what the service does until it ends is the sample's install."""
+        self.install_windows.append(Window(client.start, None, client.guid))
+        for p in self.procs.values():
+            if p.windows is not None and p.end is None and p.origin in (BACKGROUND, POSSIBLY):
+                self._link(p, LINKED, "msi: the Windows Installer service, doing the sample's install")
+
+    def _close_installs(self, ended: ProcInfo) -> None:
+        alive = self.sample_alive()
+        for w in self.install_windows:
+            if w.end is None and ended.end is not None and (w.client == ended.guid or (not w.client and not alive)):
+                w.end = ended.end + INSTALLER_GRACE
+
+    def _link_installer_child(self, p: ProcInfo) -> bool:
+        """p was started by the Windows Installer service (a custom action)."""
+        if p.start is not None and p.start < self.run_start:
+            return False
+        parent = self._get(p.parent_guid, p.parent_pid, p.parent_image) if p.parent_guid else None
+        if parent is not None and parent.windows is None:
+            self._adopt_installer(parent, p.start)
+        if self.kind == "msi" or (parent is not None and parent.origin == LINKED and parent.linked_at(p.start)):
+            self._link(p, LINKED, "msi: started by the Windows Installer service during this install")
+            return True
+        if parent is not None and parent.origin == POSSIBLY:
+            self._link(p, POSSIBLY, f"child of possibly linked {parent.name} (PID {parent.pid})")
+            return True
+        return False
+
+    # ---------------------------------- services and tasks made through the API
+    def _written_in(self, command: str) -> str:
+        """The file written by the sample (or the sample itself) that a command line runs, or ''."""
+        prog = program_path(command, self.s.system_root)
+        if prog and (prog in self.written or prog == self.sample_path):
+            return prog
+        low = (command or "").lower()
+        for path in [self.sample_path, *self.written]:
+            pos = low.find(path) if path else -1
+            if pos >= 0 and low[pos + len(path):pos + len(path) + 1] in ("", '"', "'", " ", ",", ";", ")", "\t"):
+                return path
+        return ""
+
+    def _link_api_start(self, p: ProcInfo) -> bool:
+        """A program of the sample started by the service manager or the task scheduler. Services and
+        tasks made through the Windows API have no sc.exe / schtasks.exe command line to follow."""
+        service = base_name(p.parent_image).lower() == "services.exe"
+        if not service and not is_task_scheduler(p.parent_image, p.parent_command_line):
+            return False
+        path = self._written_in(p.command_line) or self._written_in(p.image)
+        if not path:
+            return False
+        by = "it is the sample file" if path == self.sample_path else f"written by {self.written[path]}"
+        if service:
+            name = next((n for n, cmd in self.api_services.items() if self._written_in(cmd) == path), "(unknown name)")
+            self._link(p, LINKED, f"service '{name}' (made through the Windows API; it runs {base_name(path)}, {by})")
+        else:
+            self._link(p, LINKED, f"scheduled task (made through the Windows API; it runs {base_name(path)}, {by})")
+        return True
+
+    def _api_service(self, ev: SysmonEvent, name: str) -> str:
+        """services.exe saved a service. Returns the link label if it runs a file the sample wrote."""
+        command = ev.get("Details")
+        self.api_services[name] = command
+        if not self._written_in(command):
+            return ""
+        self.notes.append(f"Service '{name}' made through the Windows API; it runs a file of the sample: {command}")
+        return f"Linked via service '{name}' (made through the Windows API; it runs a file of the sample)"
 
     def _apply_link_rules(self, p: ProcInfo) -> None:
         img = (p.image or "").lower()
         parent_name = base_name(p.parent_image).lower()
         if self._in_msix(img):
             self._link(p, LINKED, f"msix: image is inside the installed package folder {self.msix_location}")
-            return
-        if (self.kind == "msi" and parent_name == "msiexec.exe"
-                and re.search(r"(?i)(^|\s)[/-]v(\s|$)", self._parent_cmdline(p))):
-            self._link(p, LINKED, "msi: started by the Windows Installer service during this install")
             return
         for prog, (name, creator) in self.services.items():
             if same_program(img, prog):
@@ -411,6 +543,8 @@ class ProcessTracker:
             if same_program(img, prog):
                 self._link(p, LINKED, f"scheduled task '{name}' (created by {creator})")
                 return
+        if self._link_api_start(p):
+            return
         if parent_name in self.s.wmi_consumer_hosts:
             for prog, name in self.wmi_consumers.items():
                 if same_program(img, prog):
@@ -421,7 +555,7 @@ class ProcessTracker:
 
     def _parent_cmdline(self, p: ProcInfo) -> str:
         parent = self.procs.get(p.parent_guid)
-        return parent.command_line if parent is not None else ""
+        return (parent.command_line if parent is not None else "") or p.parent_command_line
 
     def _injection_rights(self, access: int) -> bool:
         return any(mask and (access & mask) == mask for mask in self.s.injection_access)
@@ -465,6 +599,9 @@ class ProcessTracker:
             p.events += 1
             if p.origin in (SAMPLE, LINKED):
                 self._register_persistence(p)
+                if (p.name.lower() == "msiexec.exe" and p.windows is None
+                        and not re.search(r"(?i)[/-]embedding\b", p.command_line)):
+                    self._open_install(p)
             return Classified(ev, self._event_origin(p.origin), self._event_label(p), f"{p.name} ({p.pid})")
 
         if i in (19, 20, 21):
@@ -472,13 +609,23 @@ class ProcessTracker:
 
         actor = ev.actor_guid
         p = self._get(actor, ev.actor_pid, ev.actor_image) if actor else None
+        if (p is not None and p.origin == BACKGROUND and (p.windows is not None or not p.seen_start)
+                and (self.msi_written or self.install_windows) and SYSTEM_MSIEXEC_RE.search(p.image)):
+            self._adopt_installer(p, ev.time)     # the service was already running before this install
         origin = self.origin_at(actor, ev.time) if actor else BACKGROUND
         if p is not None:
             p.events += 1
             if i == 5:
                 p.end = ev.time
+                self._close_installs(p)
         sample_actor = origin in (SAMPLE, LINKED)
-        if sample_actor and i == 8:
+        if sample_actor and i == 11 and ev.get("TargetFilename"):
+            self.written[ev.get("TargetFilename").lower()] = self._creator(actor)
+            if ev.get("TargetFilename").lower().endswith(".msi"):
+                self.msi_written = ev.get("TargetFilename")
+        if p is not None and p.windows is not None and i in (8, 10):
+            pass     # the service opens other processes itself; custom actions run in its children
+        elif sample_actor and i == 8:
             self._mark_injected(ev, "CreateRemoteThread")
         elif sample_actor and i == 10:
             access = to_int(ev.get("GrantedAccess"))
@@ -491,7 +638,12 @@ class ProcessTracker:
                 self.services[prog] = (m.group(1), self._creator(actor))
                 self.notes.append(f"Service '{m.group(1)}' image path set by {self._creator(actor)}: "
                                   f"{ev.get('Details')}")
-        label = self._event_label(p) if p is not None else ""
+        elif i == 13 and p is not None and p.name.lower() == "services.exe" and ev.get("Details"):
+            m = SERVICE_IMAGE_RE.search(ev.get("TargetObject"))
+            linked = self._api_service(ev, m.group(1)) if m else ""
+            if linked:
+                return Classified(ev, LINKED, linked, f"{p.name} ({p.pid})")
+        label = self._event_label(p) if p is not None and not (p.windows is not None and origin == BACKGROUND) else ""
         if p is not None and p.origin == INJECTED and origin == SAMPLE:
             label = p.label
         who = f"{p.name} ({p.pid})" if p is not None else ""

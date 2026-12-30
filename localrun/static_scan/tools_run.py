@@ -211,31 +211,43 @@ def run_lecmd(exe: str, sample: Path, timeout: int, out_dir: Path) -> tuple[dict
 # --------------------------------------------------------------------------
 
 
+# A dummy password: an encrypted archive then fails instead of waiting for one to be typed.
+NO_PASSWORD = "LocalRun-no-password"
+
+
 def parse_7z_list(text: str) -> list[dict]:
     """Parse `7z l -slt`. Entries come after the '----------' line."""
+    text = text.replace("\r\n", "\n")          # otherwise every name would end with \r
     if "----------" not in text:
         return []
     body = text.split("----------", 1)[1]
     entries = []
-    for block in re.split(r"\r?\n\s*\r?\n", body):
+    for block in re.split(r"\n\s*\n", body):
         fields = dict(re.findall(r"^(\w[\w ]*?) = (.*)$", block, re.MULTILINE))
         if "Path" in fields:
             entries.append({"path": fields["Path"], "size": int(fields.get("Size") or 0),
-                            "folder": fields.get("Folder") == "+" or "D" in fields.get("Attributes", "")})
+                            "folder": fields.get("Folder") == "+" or "D" in fields.get("Attributes", ""),
+                            "encrypted": fields.get("Encrypted") == "+"})
     return entries
 
 
-def run_7z_list(exe: str, archive: Path, timeout: int) -> list[dict]:
-    res = proc.run([exe, "l", "-slt", str(archive)], timeout=timeout)
+def parse_7z_types(text: str) -> list[str]:
+    """Archive formats 7-Zip found, outermost first, in lower case. An NSIS
+    installer gives ['pe', 'nsis']; a normal program gives ['pe']."""
+    header = text.replace("\r\n", "\n").split("\n----------", 1)[0]
+    return [t.strip().lower() for t in re.findall(r"^Type = (.+)$", header, re.MULTILINE)]
+
+
+def run_7z_list(exe: str, archive: Path, timeout: int) -> tuple[list[str], list[dict]]:
+    """(formats, entries)"""
+    res = proc.run([exe, "l", "-slt", "-sccUTF-8", f"-p{NO_PASSWORD}", str(archive)], timeout=timeout)
     _check(res, "7-Zip", ok_codes=(0, 1))
-    return parse_7z_list(res.stdout)
+    return parse_7z_types(res.stdout), parse_7z_list(res.stdout)
 
 
 def run_7z_extract(exe: str, archive: Path, out_dir: Path, timeout: int) -> str:
     out_dir.mkdir(parents=True, exist_ok=True)
-    # A dummy password: an encrypted archive then fails instead of waiting
-    # for a password to be typed.
-    res = proc.run([exe, "x", "-y", "-pLocalRun-no-password", f"-o{out_dir}", str(archive)], timeout=timeout)
+    res = proc.run([exe, "x", "-y", f"-p{NO_PASSWORD}", f"-o{out_dir}", str(archive)], timeout=timeout)
     _check(res, "7-Zip", ok_codes=(0, 1))
     return res.output
 
@@ -244,10 +256,15 @@ def run_7z_extract(exe: str, archive: Path, out_dir: Path, timeout: int) -> str:
 # Authenticode signature (Windows PowerShell)
 # --------------------------------------------------------------------------
 
+# Windows PowerShell prints in the console code page, which turns other letters into "?". The JSON is
+# made pure ASCII (\uXXXX escapes) so names in any language arrive unchanged. For str.format().
+PRINT_ASCII_JSON = (r"[regex]::Replace($json, '[^\x20-\x7e]', "
+                    r"{{ '\u{{0:x4}}' -f [int][char]$args[0].Value }})")
+
 SIGNATURE_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
 $s = Get-AuthenticodeSignature -LiteralPath '{path}'
-[pscustomobject]@{{
+$json = [pscustomobject]@{{
   Status = [string]$s.Status
   StatusMessage = [string]$s.StatusMessage
   SignatureType = [string]$s.SignatureType
@@ -257,7 +274,7 @@ $s = Get-AuthenticodeSignature -LiteralPath '{path}'
   NotAfter = if ($s.SignerCertificate) {{ $s.SignerCertificate.NotAfter.ToString('yyyy-MM-dd') }} else {{ $null }}
   TimeStamper = if ($s.TimeStamperCertificate) {{ [string]$s.TimeStamperCertificate.Subject }} else {{ $null }}
 }} | ConvertTo-Json -Compress
-"""
+""" + PRINT_ASCII_JSON
 
 
 def run_signature(sample: Path, timeout: int) -> dict:

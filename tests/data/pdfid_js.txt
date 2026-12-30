@@ -1,0 +1,24 @@
+PDFiD 0.2.10 C:\samples\js.pdf
+ PDF Header: %PDF-1.4
+ obj                    3
+ endobj                 3
+ stream                 1
+ endstream              1
+ xref                   0
+ trailer                1
+ startxref              0
+ /Page                  0
+ /Encrypt               0
+ /ObjStm                0
+ /JS                    1
+ /JavaScript            1
+ /AA                    0
+ /OpenAction            1
+ /AcroForm              0
+ /JBIG2Decode           0
+ /RichMedia             0
+ /Launch                0
+ /EmbeddedFile          0
+ /XFA                   0
+ /Colors > 2^24         0
+

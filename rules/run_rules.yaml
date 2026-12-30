@@ -9,14 +9,18 @@
 #   events:    Sysmon event IDs (source sysmon only)
 #   where:     every field must match its regular expression (Python syntax, case-insensitive)
 #   where_any: a list of "where" blocks; at least one must match
-#   not:       none of these may match
+#   not:       none of these may match (a list of blocks: a record matching ALL of one block is skipped)
 #   min_count: the rule fires only when at least this many records match (default 1)
+#   unless:    a list of rule ids; this rule is skipped when one of them fired
+#   signed_severity: used instead of severity when the sample AND every file this rule found have a
+#              valid signature from the same publisher (ordinary installers). The finding stays listed.
+#              Delete the line to always use severity.
 #
 # Only Sample events (including "Linked via" and "Injected by sample") add points.
 # "Possibly linked" and "Background" never do; Background events are not checked at all.
 # Fields: the Sysmon event fields (Image, CommandLine, ParentImage, TargetFilename, TargetObject,
 # Details, DestinationIp, DestinationPort, QueryName, GrantedAccess, TargetImage, PipeName ...),
-# procmon: Operation, Action, Path, Detail; scriptblock: ScriptBlockText, Path; fakenet: Domain, Url.
+# procmon: Operation, Action, Path, Result, Detail, Process; scriptblock: ScriptBlockText, Path; fakenet: Domain, Url.
 # Regular expressions in single quotes: write one backslash as \\ (a regex escape).
 
 rules:
@@ -48,6 +52,7 @@ rules:
   - id: run_persistence_service
     name: Creates or changes a Windows service
     severity: high
+    signed_severity: low
     mitre: [T1543.003]
     source: sysmon
     events: [1, 13]
@@ -164,7 +169,9 @@ rules:
     mitre: [T1486]
     source: procmon
     where: {Action: '^rename$'}
-    not: {Path: '\\AppData\\Local\\Temp\\|\\Windows\\Prefetch\\'}
+    not:
+      - {Path: '\\AppData\\Local\\Temp\\|\\Windows\\Prefetch\\'}
+      - {Process: '^msiexec\.exe$', Detail: '\\Config\.Msi\\'}     # the Windows Installer keeps files it replaces there
     min_count: 30
 
   - id: run_ransom_note
@@ -200,6 +207,15 @@ rules:
     source: procmon
     where: {Action: '^credential read$'}
     not: {Process: '^(chrome|msedge|firefox|brave|opera|thunderbird)\.exe$'}
+
+  - id: run_credential_lookup
+    name: Looks for browser password, cookie or other credential files (nothing was read)
+    severity: low
+    mitre: [T1555.003]
+    source: procmon
+    where: {Action: '^credential lookup$'}
+    not: {Process: '^(chrome|msedge|firefox|brave|opera|thunderbird)\.exe$'}
+    unless: [run_browser_credentials]
 
   # Injection (event 8 remote thread, event 10 write access) is the built-in check injected_process
   # at the end of this file, so it is counted once.
@@ -267,10 +283,13 @@ rules:
   - id: run_dropped_executable
     name: Writes an executable or script file
     severity: medium
+    signed_severity: info
     mitre: [T1105]
     source: sysmon
     events: [11]
     where: {TargetFilename: '\.(exe|dll|scr|sys|com|cpl|ocx|ps1|vbs|vbe|js|jse|wsf|hta|bat|cmd|jar|msi|lnk)$'}
+    not:     # the copy of the .msi that the Windows Installer always keeps
+      - {Image: '\\Windows\\(System32|SysWOW64)\\msiexec\.exe$', TargetFilename: '^[a-z]:\\Windows\\Installer\\[^\\]+\.msi$'}
 
   - id: run_discovery
     name: Runs system discovery commands
@@ -358,9 +377,10 @@ rules:
 
 # Built-in checks: the logic is in LocalRun, the name / severity / MITRE are yours to change.
 builtin:
-  dropped_and_executed: {name: Runs a file it wrote itself, severity: high, mitre: [T1204.002]}
+  dropped_and_executed: {name: Runs a file it wrote itself, severity: high, signed_severity: low, mitre: [T1204.002]}
   injected_process: {name: Injects into another process (remote thread or write access), severity: high, mitre: [T1055]}
   memory_modified: {name: PE-sieve / HollowsHunter found modified or injected code in a sample process, severity: high, mitre: [T1055]}
   memory_modified_background: {name: HollowsHunter found modified code in a Background process (no points), severity: info, mitre: [T1055]}
-  autorun_added: {name: New autostart entry after the run (Autorunsc), severity: medium, mitre: [T1547]}
+  # signed_severity here is only for new services: a new Run key or task keeps its points
+  autorun_added: {name: New autostart entry after the run (Autorunsc), severity: medium, signed_severity: info, mitre: [T1547]}
   possibly_linked: {name: Process possibly linked to the sample (started by WmiPrvSE / dllhost), severity: info, mitre: []}

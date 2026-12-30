@@ -8,12 +8,14 @@ from __future__ import annotations
 import ipaddress
 from dataclasses import dataclass, field
 
+from localrun.detection import attack
 from localrun.detection.run_rules import Record, RunFacts, RunRules, evaluate
 from localrun.detection.scoring import (ORIGIN_BACKGROUND, ORIGIN_POSSIBLY_LINKED,
                                         ORIGIN_SAMPLE, SEVERITY_ORDER, ScoreResult, ScoringConfig, score_detections)
 from localrun.monitors.fakenet_log import url_of
 from localrun.run.events import describe, format_time
-from localrun.run.tracker import INJECTED, LINKED, POSSIBLY, SAMPLE
+from localrun.static_scan.filetype import SCRIPT_EXTENSIONS
+from localrun.run.tracker import INJECTED, LINKED, POSSIBLY, SAMPLE, program_path
 
 FILE_ACTIONS = {2: "time changed", 11: "created", 15: "stream created", 23: "deleted (copy archived)",
                 26: "deleted"}
@@ -33,6 +35,7 @@ class RunData:
     scriptblocks: list = field(default_factory=list)   # ScriptBlock, linked to Sample processes
     network_mode: str = "Simulated"
     dropped: list = field(default_factory=list)        # dropped_files.json "saved" entries
+    trusted: dict = field(default_factory=dict)        # written files signed by the sample's publisher (run\publisher.py)
     monitor_notes: list = field(default_factory=list)  # tool problems that did not stop the run
 
 
@@ -51,13 +54,17 @@ class Results:
     scriptblocks: list[dict]
     memory: list[dict]
     item_severity: dict[str, str]
+    timeline: list[dict] = field(default_factory=list)
+    timeline_note: str = ""
+    attack: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {"verdict": self.score.verdict, "score": self.score.score, "scoring": self.score.to_dict(),
                 "static": self.static, "run": self.run, "processes": self.processes, "files": self.files,
                 "registry": self.registry, "persistence": self.persistence, "network": self.network,
                 "capture": self.capture, "iocs": self.iocs, "scriptblocks": self.scriptblocks,
-                "memory": self.memory}
+                "memory": self.memory, "timeline": self.timeline, "timeline_note": self.timeline_note,
+                "attack": self.attack}
 
 
 def scoring_origin(tracker_origin: str) -> str:
@@ -109,7 +116,7 @@ def build_records(data: RunData) -> list[Record]:
                            f"{ev.name}: {describe(ev)}", c.label, event_keys(ev), ev.event_id))
     for e in data.procmon:
         recs.append(Record("procmon", {"Operation": e.operation, "Action": e.action, "Path": e.path,
-                                       "Detail": e.detail, "Process": e.process},
+                                       "Result": e.result, "Detail": e.detail, "Process": e.process},
                            ORIGIN_SAMPLE, f"{e.process} ({e.pid})", format_time(e.time),
                            f"Procmon {e.action}: {e.path}", "",
                            [f"file:{e.path.lower()}"] + ([f"proc:{e.process_guid}"] if e.process_guid else [])))
@@ -130,7 +137,7 @@ def build_records(data: RunData) -> list[Record]:
 
 def build_facts(data: RunData) -> RunFacts:
     t = data.tracker
-    facts = RunFacts()
+    facts = RunFacts(trusted=dict(data.trusted))
     for p in t.procs.values():
         if p.origin == INJECTED:
             facts.injected.append({"process": f"{p.name} (PID {p.pid})", "reason": p.link_reason, "guid": p.guid})
@@ -164,6 +171,8 @@ def build_facts(data: RunData) -> RunFacts:
             linked = any(_entry_matches(hay, r, sp) for sp in sample_paths)
             facts.autoruns_added.append({
                 "summary": text, "key": f"autorun:{text.lower()}",
+                "service_program": program_path(r.get("Launch String", "") or r.get("Image Path", ""))
+                if (r.get("Entry Location") or "").lower().endswith("\\services") else "",
                 "origin": ORIGIN_SAMPLE if linked else ORIGIN_BACKGROUND,
                 "reason": "matches a registry or file change by the sample" if linked
                 else "no Sample event changed it: Background, no points"})
@@ -366,6 +375,7 @@ def build(data: RunData, static_analysis, static_hashes: dict, static_failed: li
     for i in ioc_list:
         i["reason"] = "; ".join(i.pop("reasons"))
 
+    timeline, timeline_note = build_timeline(data, procs, sev)
     capture = data.capture.to_dict() if data.capture is not None else {}
     static = {}
     if static_analysis is not None:
@@ -380,7 +390,80 @@ def build(data: RunData, static_analysis, static_hashes: dict, static_failed: li
         files=sorted(files.values(), key=lambda f: (_sev_rank(f["severity"]), f["path"].lower())),
         registry=registry, persistence=persistence, network=network, capture=capture, iocs=ioc_list,
         scriptblocks=[b.to_dict() for b in data.scriptblocks],
-        memory=[m.to_dict() for m in data.memory], item_severity=sev)
+        memory=[m.to_dict() for m in data.memory], item_severity=sev, timeline=timeline, timeline_note=timeline_note,
+        attack=attack.overview(score.detections, (ORIGIN_SAMPLE,)))
+
+
+# Files worth a line in the timeline even when no rule matched them.
+TIMELINE_FILES = ("exe", "dll", "sys", "scr", "com", "msi", "msix", "lnk", "zip", "7z", "docm", "xlsm", "pptm") + SCRIPT_EXTENSIONS
+TIMELINE_MAX = 1000
+PROCESS_ACCESS = {8: "Thread started in another process", 10: "Another process opened", 25: "Process image replaced"}
+
+
+def build_timeline(data: RunData, procs: list[dict], sev: dict[str, str]) -> tuple[list[dict], str]:
+    """What the sample did, in order of time: programs, notable files and registry changes, network, scripts and
+    screenshots. Each thing is listed once, when it first happened. Everything is in the other tables."""
+    rows: list[dict] = []
+    seen: set[tuple] = set()
+    more = 0
+
+    def add(time: str, kind: str, what: str, process: str = "", severity: str = "", key=None):
+        if not time or (kind, key or what) in seen:
+            return
+        seen.add((kind, key or what))
+        rows.append({"time": time, "kind": kind, "what": what, "process": process, "severity": severity})
+
+    run = data.summary
+    add(run.get("started_utc", ""), "Run", "The sample was started")
+    for p in procs:
+        name = f"{p['name']} (PID {p['pid']})"
+        add(p["start"], "Program started", p["command_line"] or p["path"] or p["name"], name, p["severity"], p["guid"])
+        add(p["end"], "Program ended", p["path"] or p["name"], name, "", p["guid"])
+    for c in data.events:
+        ev, g, when = c.event, c.event.get, format_time(c.event.time)
+        i = ev.event_id
+        if i in FILE_ACTIONS and i != 2:
+            path = g("TargetFilename")
+            s = sev.get(f"file:{path.lower()}", "")
+            if s or path.rpartition(".")[2].lower() in TIMELINE_FILES:
+                add(when, "File " + FILE_ACTIONS[i].split(" (")[0], path, c.process, s, path.lower())
+            else:
+                more += 1
+        elif i in (12, 13, 14):
+            s = sev.get(f"reg:{g('TargetObject').lower()}", "")
+            if s:
+                value = g("Details") or g("NewName")
+                add(when, "Registry change", g("TargetObject") + (f" = {value}" if value else ""), c.process, s,
+                    g("TargetObject").lower())
+            else:
+                more += 1
+        elif i == 22:
+            name = g("QueryName").lower()
+            add(when, "DNS query", g("QueryName"), c.process, sev.get(f"dns:{name}", ""), name)
+        elif i == 3:
+            host = "" if g("DestinationHostname") in ("", "-") else f" ({g('DestinationHostname')})"
+            add(when, "Connection", f"{g('DestinationIp')}:{g('DestinationPort')}{host}", c.process,
+                sev.get(f"ip:{g('DestinationIp')}", ""))
+        elif i in PROCESS_ACCESS:
+            target = g("TargetImage") or g("Image")
+            guid = (g("TargetProcessGuid") or g("TargetProcessGUID")).strip("{}").upper()
+            s = sev.get(f"proc:{guid}", "") if guid else ""
+            if i != 10 or s:
+                add(when, PROCESS_ACCESS[i], target, c.process, s, (c.process, target))
+    for b in data.scriptblocks:
+        text = " ".join(b.text.split())
+        add(format_time(b.time), "PowerShell script", text[:200] + ("..." if len(text) > 200 else ""), b.process,
+            sev.get(f"proc:{b.process_guid}", "") if b.process_guid else "", text)
+    for n, shot in enumerate(run.get("screenshots") or [], 1):
+        add(shot["time"], "Screenshot", f"Screenshot {n}")
+    add(run.get("stopped_utc", ""), "Run", f"Stopped: {run.get('stop_reason', '')}")
+
+    note = f"{more:,} other file and registry changes are only in the Files and Registry tables." if more else ""
+    if len(rows) > TIMELINE_MAX:
+        keep = sorted(rows, key=lambda r: (_sev_rank(r["severity"]), r["time"]))[:TIMELINE_MAX]
+        note = f"{len(rows) - TIMELINE_MAX:,} less important lines were left out. {note}".strip()
+        rows = keep
+    return sorted(rows, key=lambda r: r["time"]), note
 
 
 def _sev_rank(s: str) -> int:

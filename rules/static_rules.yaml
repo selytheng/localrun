@@ -14,9 +14,14 @@
 #   office_remote_template, office_external_object, office_dde,
 #   pdf_javascript, pdf_openaction, pdf_autoaction, pdf_launch, pdf_embedded_file, pdf_encrypted,
 #   lnk_runs_interpreter, lnk_long_arguments, lnk_hidden_window,
-#   script_encoded_command, archive_contains_programs, public_ips, urls
+#   script_encoded_command, archive_contains_programs, public_ips, urls, file_padded,
+#   office_exploit_object, office_embedded_file, office_embedded_program, office_run_action
 
 rules:
+  # ------------------------------------------------------------------ any file
+  - {id: STATIC_PADDED, type: feature, feature: file_padded, severity: medium, mitre: [T1027.001],
+     name: File padded to look big, reason: "Most of the file is empty or repeated data. Malware does this to exceed the size limits of scanners."}
+
   # ------------------------------------------------------------------ programs
   - {id: STATIC_PE_UNSIGNED, type: feature, feature: pe_unsigned, severity: low, mitre: [],
      name: Unsigned file, reason: "The file has no digital signature."}
@@ -52,6 +57,14 @@ rules:
      name: External OLE object, reason: "The document loads an object from the network when opened."}
   - {id: STATIC_OFFICE_DDE, type: feature, feature: office_dde, severity: medium, mitre: [T1559.002],
      name: DDE field, reason: "The document uses DDE, which can start programs."}
+  - {id: STATIC_OFFICE_EXPLOIT_OBJECT, type: feature, feature: office_exploit_object, severity: high, mitre: [T1203],
+     name: Object used by known Office exploits, reason: "The document holds an object type that exploits use to run code (Equation Editor, OLE2Link)."}
+  - {id: STATIC_OFFICE_EMBEDDED_PROGRAM, type: feature, feature: office_embedded_program, severity: high, mitre: [T1027.009, T1204.002],
+     name: Document contains a program or script, reason: "A program or script is embedded in the document."}
+  - {id: STATIC_OFFICE_EMBEDDED_FILE, type: feature, feature: office_embedded_file, severity: info, mitre: [T1027.009],
+     name: Document contains other files, reason: "Other files or objects are embedded in the document."}
+  - {id: STATIC_OFFICE_RUN_ACTION, type: feature, feature: office_run_action, severity: medium, mitre: [T1204.002],
+     name: Slide starts a program, reason: "A click or a mouse movement on a slide starts a program."}
 
   # ------------------------------------------------------------------ PDF
   - {id: STATIC_PDF_JAVASCRIPT, type: feature, feature: pdf_javascript, severity: medium, mitre: [T1059.007],
@@ -77,7 +90,7 @@ rules:
 
   # ------------------------------------------------------------------ scripts / commands
   - {id: STATIC_ENCODED_COMMAND, type: feature, feature: script_encoded_command, severity: medium, mitre: [T1027, T1059.001],
-     name: Encoded command, reason: "The file contains a base64-encoded command (e.g. PowerShell -EncodedCommand)."}
+     name: Encoded command, reason: "The file contains an encoded command or script (e.g. PowerShell -EncodedCommand, .vbe, .jse)."}
 
   - id: STATIC_DOWNLOAD_COMMAND
     type: text

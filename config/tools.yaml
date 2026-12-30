@@ -91,6 +91,26 @@ tools:
              "%ChocolateyInstall%\\lib\\lecmd.vm\\tools"]
     install: "choco install lecmd.vm -y   (verified)"
 
+  # Optional, not part of the startup checks: unpack Inno Setup installers in the static scan.
+  # Without them LocalRun says that the files inside were not unpacked.
+  innounp:
+    name: innounp
+    group: static
+    kind: optional
+    exe: [innounp.exe]
+    local: [innounp]
+    search: ["%RAW_TOOLS_DIR%\\innounp", "%ChocolateyInstall%\\lib\\innounp.vm\\tools", "%ChocolateyInstall%\\lib\\innounp\\tools"]
+    install: "https://www.rathlev-home.de/tools/download/innounp.htm"
+
+  innoextract:
+    name: innoextract
+    group: static
+    kind: optional
+    exe: [innoextract.exe]
+    local: [innoextract]
+    search: ["%RAW_TOOLS_DIR%\\innoextract", "%ChocolateyInstall%\\lib\\innoextract.vm\\tools", "%ChocolateyInstall%\\lib\\innoextract\\tools"]
+    install: "https://constexpr.org/innoextract/"
+
   # ---------------------------------------------------------------- run
   sysmon:
     name: Sysmon

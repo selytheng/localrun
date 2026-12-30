@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 from dataclasses import dataclass, field
 
@@ -167,6 +168,47 @@ def run(
     finally:
         with _active_lock:
             _active.discard(proc)
+
+
+def run_to_file(args: list[str], out_path, max_bytes: int, timeout: float) -> tuple[ProcResult, bool]:
+    """Run a program and write its standard output to a file. The program is
+    stopped when it prints more than max_bytes: returns (result, True)."""
+    args = [str(a) for a in args]
+    if _closing:
+        return ProcResult(args, error="LocalRun is closing."), False
+    with tempfile.TemporaryFile() as err, open(out_path, "wb") as out:
+        try:
+            proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err,
+                                    **_popen_kwargs())
+        except OSError as exc:
+            return ProcResult(args, error=f"{type(exc).__name__}: {exc}"), False
+        notify_started(proc.pid, os.path.basename(args[0]))
+        with _active_lock:
+            _active.add(proc)
+        expired = threading.Event()
+
+        def on_timeout():
+            expired.set()
+            kill_tree(proc.pid)
+        timer = threading.Timer(timeout, on_timeout)
+        timer.start()
+        written, too_big = 0, False
+        try:
+            for block in iter(lambda: proc.stdout.read(1024 * 1024), b""):
+                written += len(block)
+                if written > max_bytes:
+                    too_big = True
+                    kill_tree(proc.pid)
+                    break
+                out.write(block)
+            proc.stdout.close()
+            proc.wait(timeout=30)
+        finally:
+            timer.cancel()
+            with _active_lock:
+                _active.discard(proc)
+        err.seek(0)
+        return ProcResult(args, proc.returncode, "", decode_output(err.read()), timed_out=expired.is_set()), too_big
 
 
 def powershell_exe() -> str:

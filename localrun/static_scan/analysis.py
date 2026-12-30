@@ -25,6 +25,7 @@ INTERPRETERS = {"cmd.exe", "powershell.exe", "pwsh.exe", "mshta.exe", "wscript.e
 REMOTE_TEMPLATE_TYPES = {"attachedtemplate", "subdocument", "frame"}
 EXTERNAL_OBJECT_TYPES = {"oleobject"}
 PROGRAM_KINDS = {"exe", "dll", "msi"}
+PADDING_MIN_MB = 20       # "padded": at least this much filler, and at least half of the file
 
 
 @dataclass
@@ -117,6 +118,10 @@ def build_items(kind: str, steps: dict[str, StepResult]) -> tuple[list[TextItem]
             loc = f"macro {m.stream or m.name}"
             items.append(TextItem("macro", m.code, loc, line_numbers=True))
             to_decode.append((m.code, loc))
+        for x in office.embedded:
+            if x.text:
+                items.append(TextItem("script", x.text, f"embedded {x.name}", line_numbers=True))
+                to_decode.append((x.text, f"embedded {x.name}"))
 
     pdf = _data(steps, "pdf_streams")
     if pdf:
@@ -167,6 +172,12 @@ def build_features(kind: str, steps: dict[str, StepResult], decoded: list[script
         f["pe_unsigned"] = Feature(state == "unsigned", [sig.get("summary", "")])
         f["signature_invalid"] = Feature(state == "invalid", [sig.get("summary", "")])
 
+    hashes = _data(steps, "hashes") or {}
+    padding, size = hashes.get("padding", 0), hashes.get("size", 0)
+    mb = 1024 * 1024
+    f["file_padded"] = Feature(padding >= PADDING_MIN_MB * mb and padding * 2 >= size,
+                               [f"{padding // mb:,} of {size // mb:,} MB are empty or repeated data"])
+
     pe = _data(steps, "pe")
     die = _data(steps, "die")
     if pe:
@@ -206,6 +217,14 @@ def build_features(kind: str, steps: dict[str, StepResult], decoded: list[script
         f["office_remote_template"] = Feature(bool(rt), rt)
         f["office_external_object"] = Feature(bool(eo), eo)
         f["office_dde"] = Feature(bool(office.dde), list(office.dde))
+        inside = [(x.program, f"{x.where}: {x.name}" + (f" ({x.size:,} bytes)" if x.size else "")) for x in office.embedded]
+        f["office_embedded_program"] = Feature(any(p for p, _ in inside), [t for p, t in inside if p])
+        f["office_embedded_file"] = Feature(any(not p for p, _ in inside), [t for p, t in inside if not p])
+        f["office_exploit_object"] = Feature(bool(office.exploit_objects), list(office.exploit_objects))
+        f["office_run_action"] = Feature(bool(office.run_actions), list(office.run_actions))
+        if office.unreadable_objects:
+            limited.append(f"{office.unreadable_objects} embedded object(s) in the document could not be read.")
+        limited += [n for n in office.notes if "check failed" in n and not n.startswith("VBA")]
         if office.vba_stomping:
             limited.append("VBA stomping: the macro source shown may not be the code that runs.")
         if rt or eo:
@@ -333,6 +352,10 @@ def analyze(kind: str, steps: dict[str, StepResult], scoring: ScoringConfig, sta
     score = score_detections(detections, scoring, reasons)
 
     notes = []
+    not_read = getattr(_data(steps, "strings"), "not_read", 0)
+    if not_read:
+        notes.append(f"Strings were read from the start and the end of the file; {not_read // (1024 * 1024):,} MB in the "
+                     "middle were not searched (config.yaml static_scan strings_max_mb, strings_tail_mb).")
     archive = _data(steps, "archive")
     if archive and archive.get("extracted"):
         notes.append("Files inside the package were checked with YARA, strings and the evasion rules. "

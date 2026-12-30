@@ -10,9 +10,6 @@ work_dir: "%USERPROFILE%\\Downloads\\LocalRun"
 report_dir: "report"
 max_sample_size_mb: 512
 
-# Hash lookups on online services. Off by default. The sample is never uploaded.
-hash_lookups: false
-
 # Maximum run time of a run (STEP 5). LocalRun warns 1 minute before, then stops the run.
 max_run_minutes: 10
 # Every monitoring tool in use is checked this often during a run.
@@ -62,7 +59,13 @@ monitors:
   autorunsc: true        # false: no autostart baseline / differences
   memory_scans: true     # PE-sieve during the run, PE-sieve + HollowsHunter at Stop
   scriptblock_logging: true   # read PowerShell event 4104 after Stop
+  screenshots: true      # pictures of the screen during the run
   # A monitor that is turned on but not Ready in the startup checks stops the run from starting.
+
+screenshots:
+  every_seconds: 2       # look at the screen this often; a picture is kept only when it changed
+  max_count: 30          # per run; the last one is kept for the picture at Stop
+  max_width: 1280        # wider screens are scaled down
 
 procmon:
   # Optional Procmon configuration (.pmc) with a filter, applied when the PML is exported to CSV.
@@ -81,6 +84,7 @@ office_macros:
   values:
     - {hive: HKCU, key: "Software\\Microsoft\\Office\\16.0\\Word\\Security", name: VBAWarnings, type: 4, value: 1}
     - {hive: HKCU, key: "Software\\Microsoft\\Office\\16.0\\Excel\\Security", name: VBAWarnings, type: 4, value: 1}
+    - {hive: HKCU, key: "Software\\Microsoft\\Office\\16.0\\PowerPoint\\Security", name: VBAWarnings, type: 4, value: 1}
 
 # Timeouts in seconds for external tools. A timeout counts as a failure.
 timeouts:
@@ -99,7 +103,7 @@ timeouts:
   die: 120
   pdfid: 120
   lecmd: 120
-  7zip_extract: 300     # list + extract + scan the files inside an msi / msix
+  7zip_extract: 300     # list + extract + scan the files inside an msi, msix or exe installer
   signature: 120
   yara_scan: 300
   hashes: 300
@@ -121,11 +125,15 @@ code_analysis:
 
 # Static scan limits.
 static_scan:
-  strings_max_mb: 64             # read at most this much of a file for strings
+  strings_max_mb: 64             # strings: read this much from the start of a file
+  strings_tail_mb: 16            # ... and this much from its end (bigger files only)
   pdf_max_mb: 256
-  archive_max_files: 2000        # msi / msix: do not extract packages bigger than this
+  # msi, msix and exe installers: unpack at most this much. Bigger packages: programs and scripts first,
+  # and the report says what was left out.
+  archive_max_files: 2000
   archive_max_total_mb: 1024
-  archive_max_scanned_files: 500 # scan at most this many extracted files
+  archive_max_scanned_files: 500 # scan at most this many unpacked files, programs and scripts first
+  archive_passwords: [infected]  # tried when a zip or 7z is protected; LocalRun asks when none fits
 
 checks:
   parallel_workers: 4
@@ -203,7 +211,7 @@ documents:
       suite: Microsoft Office   # Skip offers to skip the whole suite
       name: Microsoft Word
       exe: [WINWORD.EXE]
-      file_types: [docx, docm]
+      file_types: [docx, docm, doc, rtf]
       fallback_paths:
         - "%ProgramFiles%\\Microsoft Office\\root\\Office16\\WINWORD.EXE"
         - "%ProgramFiles(x86)%\\Microsoft Office\\root\\Office16\\WINWORD.EXE"
@@ -212,10 +220,19 @@ documents:
       suite: Microsoft Office   # Skip offers to skip the whole suite
       name: Microsoft Excel
       exe: [EXCEL.EXE]
-      file_types: [xlsx, xlsm]
+      file_types: [xlsx, xlsm, xlsb, xls]
       fallback_paths:
         - "%ProgramFiles%\\Microsoft Office\\root\\Office16\\EXCEL.EXE"
         - "%ProgramFiles(x86)%\\Microsoft Office\\root\\Office16\\EXCEL.EXE"
+      install: "Install Microsoft Office (licensed; not part of FLARE-VM). Then press Check again."
+    - id: office_powerpoint
+      suite: Microsoft Office   # Skip offers to skip the whole suite
+      name: Microsoft PowerPoint
+      exe: [POWERPNT.EXE]
+      file_types: [pptx, pptm, ppt]
+      fallback_paths:
+        - "%ProgramFiles%\\Microsoft Office\\root\\Office16\\POWERPNT.EXE"
+        - "%ProgramFiles(x86)%\\Microsoft Office\\root\\Office16\\POWERPNT.EXE"
       install: "Install Microsoft Office (licensed; not part of FLARE-VM). Then press Check again."
     - id: pdf_reader
       name: PDF reader

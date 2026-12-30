@@ -1,0 +1,44 @@
+[!] Heuristic scan is disabled. Use '--heuristicscan' to enable
+{
+    "detects": [
+        {
+            "filetype": "PE32",
+            "info": "",
+            "offset": "0",
+            "parentfilepart": "Header",
+            "size": "58880",
+            "values": [
+                {
+                    "info": "",
+                    "name": "Microsoft Linker",
+                    "string": "Linker: Microsoft Linker(10.00.40219)",
+                    "type": "Linker",
+                    "version": "10.00.40219"
+                },
+                {
+                    "info": "LTCG/C",
+                    "name": "Microsoft Visual C/C++",
+                    "string": "Compiler: Microsoft Visual C/C++(16.00.40219)[LTCG/C]",
+                    "type": "Compiler",
+                    "version": "16.00.40219"
+                },
+                {
+                    "info": "",
+                    "name": "Visual Studio",
+                    "string": "Tool: Visual Studio(2010)",
+                    "type": "Tool",
+                    "version": "2010"
+                },
+                {
+                    "info": "modified",
+                    "name": "UPX",
+                    "string": "Packer: UPX(0.89+)[modified]",
+                    "type": "Packer",
+                    "version": "0.89+"
+                }
+            ]
+        }
+    ]
+}
+
+

@@ -33,6 +33,7 @@ from pathlib import Path
 
 from localrun.monitors import autoruns as autoruns_mod
 from localrun.monitors import fakenet_log, procmon as procmon_mod, scriptblock
+from localrun.monitors.screenshots import Recorder
 from localrun.run import dropped, office
 from localrun.run.events import SysmonEvent, format_time, parse_event_xml
 from localrun.run.fakenet import FakeNet, compare_snapshots, take_snapshot
@@ -134,6 +135,10 @@ class WindowsBackend:  # pragma: no cover - Windows only
         from localrun.monitors.memscan import MemScanner
         return MemScanner(pesieve, hollows, run_dir, cfg)
 
+    def grab_screen(self):
+        from localrun.monitors.screenshots import grab_screen
+        return grab_screen()
+
     def scriptblocks(self, since: dt.datetime, until: dt.datetime | None):
         return scriptblock.collect(since, until)
 
@@ -175,6 +180,7 @@ class RunSession:
         self.failure = ""                 # monitoring tool failure -> GUI stops the run
         self.stop_reason = ""
         self.tracker = ProcessTracker(plan.kind, utcnow(), TrackerSettings.from_config(cfg), own_pid=os.getpid())
+        self.tracker.sample_path = str(sample.working_path).lower()
         self.sample_events: list = []     # Classified, Sample side (shown by default)
         self.background_events: collections.deque = collections.deque(maxlen=int(rc.get("background_events_kept",
                                                                                           5000)))
@@ -216,6 +222,9 @@ class RunSession:
         self.fakenet_log = None
         self.capture = None
         self.monitor_notes: list[str] = []          # monitors not used or partly failed
+        self.shots: Recorder | None = None          # screenshots
+        if mc.get("screenshots", True) and hasattr(self.backend, "grab_screen"):
+            self.shots = Recorder(self.run_dir / "screenshots", self.backend.grab_screen, cfg.get("screenshots"))
         self.monitors_used: list[str] = []
         scfg2 = cfg.get("sysmon", default={}) or {}
         modes = scfg2.get("reader_modes", ["evtapi", "wevtutil"])
@@ -482,6 +491,8 @@ class RunSession:
         threads = [(self._collector, "sysmon-collector"), (self._watchdog, "watchdog")]
         if self.memscan is not None and getattr(self.memscan, "pesieve", ""):
             threads.append((self._memscan_loop, "memscan"))
+        if self.shots is not None:
+            threads.append((self._screenshot_loop, "screenshots"))
         for target, name in threads:
             t = threading.Thread(target=target, name=name, daemon=True)
             t.start()
@@ -508,6 +519,12 @@ class RunSession:
             self._write_json()
         except OSError:
             pass
+
+    def _screenshot_loop(self) -> None:
+        while True:
+            self.shots.take(utcnow())
+            if self._stop_threads.wait(self.shots.every):
+                return
 
     # ----------------------------------------------------- collection loop
     def _collector(self) -> None:
@@ -630,7 +647,8 @@ class RunSession:
         with self.lock:
             cands = [p for p in self.tracker.procs.values()
                      if p.origin in (SAMPLE, LINKED, INJECTED) and p.end is None and p.pid
-                     and (p.seen_start or p.origin == INJECTED)]
+                     and (p.seen_start or p.origin == INJECTED)
+                     and (p.windows is None or p.origin == INJECTED)]     # not the Windows Installer service
         return [p for p in cands if self.backend.is_alive(p.pid, p.start)]
 
     def _pesieve(self, p) -> None:
@@ -746,6 +764,11 @@ class RunSession:
         self.stopped_mono = time.monotonic()
         self.stopped_utc = utcnow()
         self._log(f"Stop: {reason}")
+        if self.shots is not None:
+            self.shots.take(self.stopped_utc, final=True)
+            self._log(f"Screenshots: {len(self.shots.shots)} saved.")
+            if self.shots.problem:
+                self.monitor_notes.append(f"Some screenshots are missing: {self.shots.problem}.")
         # 1. final memory scans, BEFORE any kill
         self.final_memory_scans()
         # 2. the sample's remaining processes
@@ -881,7 +904,7 @@ class RunSession:
                 entries = procmon_mod.parse_csv(text, day, procmon_mod.local_utc_offset(), pats,
                                                 self.started_utc)
                 self.procmon_entries = procmon_mod.match_to_processes(entries, procs, self.stopped_utc)
-                self._log(f"Procmon: {len(entries)} file write / rename / delete / credential read entries, "
+                self._log(f"Procmon: {len(entries)} file write / rename / delete / credential file entries, "
                           f"{len(self.procmon_entries)} by sample processes.")
             self._safe("Procmon CSV", pm)
         if self.tshark is not None:
@@ -975,6 +998,7 @@ class RunSession:
                 "incomplete_reasons": list(self.incomplete),
                 "warnings": list(self.warnings),
                 "monitors_used": list(self.monitors_used),
+                "screenshots": list(self.shots.shots) if self.shots is not None else [],
                 "monitor_notes": list(self.monitor_notes),
                 "state": self.state,
                 "stop_reason": self.stop_reason,

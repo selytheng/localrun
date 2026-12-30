@@ -12,6 +12,7 @@ from localrun.detection import results as results_mod
 from localrun.detection.run_rules import RunRules
 from localrun.detection.scoring import ScoringConfig
 from localrun.report.builder import write_report
+from localrun.run import publisher
 from localrun.static_scan.analysis import OK
 
 log = logging.getLogger(__name__)
@@ -71,6 +72,13 @@ def finalize(cfg, session, scanner, log_fn=print, write: bool = True) -> Final:
                                         "memory_modified_background", "autorun_added", "possibly_linked")})
     analysis, hashes, failed, static_html = static_parts(scanner)
     data = run_data(session)
+    st = scanner.steps.get("signature") if scanner is not None else None
+    data.trusted, problem = publisher.trusted_files(
+        cfg, data.events, st.data if st is not None and st.status == OK else None,
+        Path(session.run_dir) / "_signature_staging", log_fn)
+    if problem:
+        data.monitor_notes.append(problem)
+        log_fn("WARNING: " + problem)
     if rules_error:
         data.summary.setdefault("incomplete_reasons", []).append(rules_error)
     res = results_mod.build(data, analysis, hashes, failed, scoring, rules)

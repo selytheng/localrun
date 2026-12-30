@@ -8,15 +8,18 @@ from __future__ import annotations
 import html
 import logging
 import os
+import re
+import shutil
 import sys
 import time
+import uuid
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QFont, QGuiApplication
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
-                               QHeaderView, QInputDialog, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
-                               QProgressBar, QPushButton, QSplitter, QTabWidget, QTextBrowser, QTreeWidget,
+                               QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
+                               QPlainTextEdit, QProgressBar, QPushButton, QSplitter, QTabWidget, QTextBrowser, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from localrun import APP_NAME, __version__
@@ -26,10 +29,12 @@ from localrun.checks.runner import run_all_checks
 from localrun.run import plan as launch_plan
 from localrun.run.prechecks import msix_trust_note
 from localrun.run.session import RUNNING, RunSession
-from localrun.static_scan import intake, render
+from localrun.util import proc
+from localrun.static_scan import container, intake, render
 from localrun.static_scan.analysis import lnk_fields
 from localrun.static_scan.scanner import StaticScanner, tool_paths_from
-from localrun.static_scan.filetype import SCRIPT_EXTENSIONS, SUPPORTED_EXTENSIONS
+from localrun.static_scan.filetype import OFFICE_APPS, SCAN_ONLY_KINDS, SCRIPT_EXTENSIONS, SUPPORTED_EXTENSIONS
+from localrun.gui.container_dialog import ContainerDialog, shown_name
 from localrun.gui.run_dialog import RunDialog
 from localrun.gui.results_tab import ResultsTab
 from localrun.gui.run_tab import RunTab
@@ -45,8 +50,8 @@ STATUS_COLORS = {
     Status.SKIPPED: "#808080",
 }
 NETWORK_COLORS = {"Isolated": "#1b7f3b", "Simulated": "#1f5fbf", "Real internet": "#b00020"}
-DOC_APP_FOR_TYPE = {"docx": "office_word", "docm": "office_word", "xlsx": "office_excel",
-                    "xlsm": "office_excel", "pdf": "pdf_reader"}
+DOC_APP_FOR_TYPE = {kind: f"office_{app.lower()}" for app, kinds in OFFICE_APPS.items() for kind in kinds}
+DOC_APP_FOR_TYPE["pdf"] = "pdf_reader"
 
 
 class MainWindow(QMainWindow):
@@ -545,22 +550,83 @@ class MainWindow(QMainWindow):
                                               f"Supported files ({patterns});;All files (*)")
         if not path:
             return
+        self._clear_unpacked()
+        self._inspect(path)
+
+    def _inspect(self, path: str, label: str = ""):
+        """label: where the file came from, for a file taken out of an archive."""
         max_mb = int(self.cfg.get("max_sample_size_mb", default=512))
         self._set_busy(True, "Detecting the file type from its content...")
         self.progress.setRange(0, 0)
         self.host.start(Worker(intake.inspect, path, max_mb),
-                        on_done=lambda tc: self._inspected(path, tc),
+                        on_done=lambda tc: self._inspected(path, tc, label),
                         on_fail=self._intake_failed)
+
+    # A file inside a zip, 7z or iso: list -> the user picks one -> it is taken out and checked like any file.
+    def _unpack_dir(self) -> Path:
+        root = self.cfg.get("work_dir", default="%USERPROFILE%\\Downloads\\LocalRun")
+        return Path(proc.expand_env(str(root))) / "_unpacked"
+
+    def _clear_unpacked(self):
+        self.passwords = [str(p) for p in self.cfg.get("static_scan", "archive_passwords", default=[]) or []]
+        shutil.rmtree(self._unpack_dir(), ignore_errors=True)
+
+    def _with_password(self, text: str, fn, done):
+        """Run fn(passwords) in the background; ask for a password for as long as none fits."""
+        def work():
+            try:
+                return fn(list(self.passwords)), ""
+            except container.WrongPassword as exc:
+                return None, str(exc)
+
+        def finished(result):
+            self._set_busy(False)
+            value, needed = result
+            if not needed:
+                done(value)
+                return
+            pw, ok = QInputDialog.getText(self, "Password needed", f"{needed}\n\nPassword:", QLineEdit.Normal)
+            if ok and pw:
+                self.passwords.insert(0, pw)
+                self._with_password(text, fn, done)
+
+        self._set_busy(True, text)
+        self.progress.setRange(0, 0)
+        self.host.start(Worker(work), on_done=finished, on_fail=self._intake_failed)
+
+    def _open_container(self, path: str, label: str):
+        tool = self.report.get("7zip")
+        exe, timeout = tool.path, int(self.cfg.get("timeouts", "7zip_extract", default=300))
+        max_mb = int(self.cfg.get("max_sample_size_mb", default=512))
+
+        def picked(listing):
+            if not listing.entries:
+                QMessageBox.information(self, APP_NAME, "The archive holds no files.")
+                return
+            dialog = ContainerDialog(listing, label, self)
+            if not dialog.exec() or dialog.entry is None:
+                return
+            entry, dest = dialog.entry, self._unpack_dir() / uuid.uuid4().hex[:8]
+            self._with_password(
+                "Taking the file out of the archive...",
+                lambda pws: container.extract_file(exe, listing, entry, pws, dest, max_mb, timeout),
+                lambda out: self._inspect(str(out), f"{label} > {entry['path']}"))
+
+        self._with_password("Reading the file list of the archive...",
+                            lambda pws: container.list_files(exe, path, pws, timeout), picked)
 
     def _intake_failed(self, tb: str):
         self._set_busy(False)
-        last = tb.strip().splitlines()[-1] if tb.strip() else tb
-        if last.startswith(("localrun.static_scan.intake.IntakeError:", "IntakeError:")):
-            last = last.split(":", 1)[1].strip()
+        # LocalRun's own messages, which can have more than one line
+        own = re.search(r"^(?:[\w.]+\.)?(?:Intake|Container)Error: (.*)", tb.strip(), re.MULTILINE | re.DOTALL)
+        last = own.group(1) if own else (tb.strip().splitlines() or [tb])[-1]
         QMessageBox.warning(self, APP_NAME, f"The file cannot be used:\n\n{last}")
 
-    def _inspected(self, path: str, tc):
+    def _inspected(self, path: str, tc, label: str = ""):
         self._set_busy(False)
+        if tc.is_container:
+            self._open_container(path, label or path)
+            return
         if not tc.accepted:
             msg = tc.rejected_reason or "Unsupported file."
             if tc.warnings:
@@ -572,7 +638,7 @@ class MainWindow(QMainWindow):
             chosen, ok = QInputDialog.getItem(
                 self, "Choose script type",
                 "The content is a text script, but the extension is not a script type.\n"
-                "Content cannot reliably tell bat from cmd or js from vbs.\nWhich script type is it?",
+                "Content cannot reliably tell bat from cmd or js from vbs.\nWhich script type is it? (sh: scan only)",
                 list(SCRIPT_EXTENSIONS), 0, False)
             if not ok:
                 return
@@ -586,15 +652,16 @@ class MainWindow(QMainWindow):
         work_root = self.cfg.get("work_dir", default="%USERPROFILE%\\Downloads\\LocalRun")
         self._set_busy(True, "Copying the file to the working folder...")
         self.progress.setRange(0, 0)
-        self.host.start(Worker(intake.prepare_sample, path, work_root, tc, chosen),
+        self.host.start(Worker(intake.prepare_sample, path, work_root, tc, chosen, container=label),
                         on_done=self._sample_ready, on_fail=self._intake_failed)
 
     def _sample_ready(self, s: intake.Intake):
         self._set_busy(False)
         self.sample = s
+        self._clear_unpacked()          # the working folder has its own copy now
         tc = s.type_check
         f = self.fields
-        f["original"].setText(str(s.original_path))
+        f["original"].setText(shown_name(s.shown_path))
         f["working"].setText(str(s.working_path))
         f["size"].setText(f"{s.size:,} bytes")
         f["sha256"].setText(s.sha256)
@@ -616,6 +683,8 @@ class MainWindow(QMainWindow):
         r = self.report
         if r is None:
             return "unknown"
+        if effective_type in SCAN_ONLY_KINDS:
+            return f"Not available: .{effective_type} files are only scanned. Windows does not run them by itself."
         problems = [x.name for x in r.not_ready(Group.RUN)]
         app_id = DOC_APP_FOR_TYPE.get(effective_type or "")
         if app_id and not r.document_app_ready(app_id):
@@ -797,6 +866,9 @@ class MainWindow(QMainWindow):
             return ["The static scan is still running."]
         if self.scanner is None or self.scanner.analysis is None:
             return ["Select a file and wait for the static scan."]
+        if self.sample and self.sample.type_check.effective_type in SCAN_ONLY_KINDS:
+            return [f".{self.sample.type_check.effective_type} files are only scanned: Windows does not run them by "
+                    "itself."]
         if self.scanner.failed:
             out.append("A static scan step failed: use Retry.")
         r = self.report

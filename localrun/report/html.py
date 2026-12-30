@@ -1,18 +1,22 @@
 """Results as HTML: sections for the Results tabs (QTextBrowser) and the
 offline report.html. Every value from the sample, the run or a tool is
 escaped. report.html carries a Content-Security-Policy that blocks all
-scripts, and uses no external scripts, fonts or images."""
+scripts, and uses no external scripts, fonts or images: the screenshots are
+part of the page itself."""
 
 from __future__ import annotations
 
+import base64
+import datetime as dt
 import html
+from pathlib import Path
 from typing import Iterable
 
 from localrun.detection.scoring import SEVERITY_ORDER
 from localrun.static_scan.render import VERDICT_COLORS
 
 MAX_ROWS = 2000
-CSP = ("default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'none'; font-src 'none'; "
+CSP = ("default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; "
        "connect-src 'none'; base-uri 'none'; form-action 'none'")
 
 
@@ -113,6 +117,54 @@ def processes(res, scoring) -> str:
                      "Started (UTC)", "Ended"], rows, raw_cols=(0, 7)))
 
 
+def attack(res, scoring) -> str:
+    rows, last = [], ""
+    for t in res.attack:
+        name = t["name"] or "(not in the ATT&CK table)"
+        rows.append(["" if t["tactic"] == last else t["tactic"], t["id"] + (f" (was {t['was']})" if t["was"] else ""), name,
+                     sev_html(scoring, t["severity"]), "; ".join(t["detections"][:6])])
+        last = t["tactic"]
+    return ("<h3>MITRE ATT&amp;CK overview</h3><p>Techniques of all detections of the static scan and the run, without "
+            "Background. A technique can belong to more than one tactic.</p>"
+            + table(["Tactic", "ID", "Technique", "Severity", "Detected by"], rows, raw_cols=(3,)))
+
+
+def _offset(start: str, time: str) -> str:
+    try:
+        fmt = "%Y-%m-%d %H:%M:%S.%f"
+        seconds = (dt.datetime.strptime(time, fmt) - dt.datetime.strptime(start, fmt)).total_seconds()
+    except ValueError:
+        return ""
+    sign, seconds = "-" if seconds < 0 else "+", abs(int(seconds))
+    return f"{sign}{seconds // 60:02}:{seconds % 60:02}"
+
+
+def timeline(res, scoring) -> str:
+    start = res.run.get("started_utc", "")
+    rows = [[_offset(start, t["time"]), t["time"][11:19], t["kind"], t["what"], t["process"],
+             sev_html(scoring, t["severity"])] for t in res.timeline]
+    return ("<h3>Timeline</h3><p>What the sample did, in order. Each thing is listed when it first happened."
+            + (f" {e(res.timeline_note)}" if res.timeline_note else "") + "</p>"
+            + table(["Min:sec", "Time (UTC)", "What", "Details", "Process", "Severity"], rows, raw_cols=(5,)))
+
+
+def screenshots(res, folder, width: str) -> str:
+    """The pictures as data: URLs. They are made by LocalRun, never taken from the sample."""
+    shots = res.run.get("screenshots") or []
+    if not shots:
+        return ""
+    out = ["<h3>Screenshots</h3><p>Taken when the screen changed.</p>"]
+    for n, s in enumerate(shots, 1):
+        try:
+            data = base64.b64encode((Path(folder) / s["file"]).read_bytes()).decode()
+        except OSError:
+            continue
+        out.append(f"<p>Screenshot {n}, {e(_offset(res.run.get('started_utc', ''), s['time']))} "
+                   f"({e(s['time'][11:19])} UTC)<br><img width='{width}' alt='Screenshot {n}' "
+                   f"src='data:image/jpeg;base64,{data}'></p>")
+    return "".join(out)
+
+
 def files(res, scoring) -> str:
     rows = [[f["path"], ", ".join(f["actions"]), f["sha256"], ", ".join(f["processes"][:5]),
              ", ".join(f["labels"]), sev_html(scoring, f["severity"])] for f in res.files]
@@ -176,17 +228,19 @@ table { border-collapse: collapse; margin: 6px 0 14px 0; }
 th, td { border: 1px solid #bbb; padding: 3px 5px; vertical-align: top; word-break: break-word; }
 th { background: #eee; text-align: left; }
 h1 { font-size: 20px; } h2 { font-size: 18px; } h3 { font-size: 15px; margin-top: 22px; }
+img { max-width: 1280px; border: 1px solid #bbb; }
 .note { background: #fff8e1; border: 1px solid #f9a825; padding: 8px; }
 """
 
 
-def report_page(res, scoring, meta: dict, static_html: str, file_list: list[str]) -> str:
+def report_page(res, scoring, meta: dict, static_html: str, file_list: list[str], shots_dir=None) -> str:
     body = [f"<h1>LocalRun report: {e(meta.get('file_name'))}</h1>",
             "<p class='note'>This report describes a malware sample. Every value in it comes from the sample or "
             "from tools and is shown as text only. Copy the report out of the VM, then restore the clean "
             "snapshot. dropped_files.zip uses the password <b>infected</b>: never open it outside an analysis VM."
             "</p>",
-            summary(res, scoring, meta), detections(res, scoring), processes(res, scoring), files(res, scoring),
+            summary(res, scoring, meta), attack(res, scoring), detections(res, scoring), timeline(res, scoring),
+            screenshots(res, shots_dir, "100%") if shots_dir else "", processes(res, scoring), files(res, scoring),
             registry(res, scoring), network(res, scoring), iocs(res, scoring), extras(res, scoring),
             "<h2>Static scan</h2>", static_html,
             "<h2>Files in this report</h2>", ul(file_list)]

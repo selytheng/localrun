@@ -14,11 +14,11 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import PureWindowsPath
 
+from localrun.static_scan.filetype import DOCUMENT_KINDS, OFFICE_KINDS, SCAN_ONLY_KINDS  # noqa: F401
+
 PROGRAM_EXTS = ("exe", "com", "scr")
 SCRIPT_HOSTS = {"bat": "cmd", "cmd": "cmd", "ps1": "powershell", "vbs": "wscript", "vbe": "wscript",
                 "js": "wscript", "jse": "wscript", "wsf": "wscript", "hta": "mshta"}
-DOCUMENT_KINDS = ("docx", "docm", "xlsx", "xlsm", "pdf")
-OFFICE_KINDS = ("docx", "docm", "xlsx", "xlsm")
 EXPORT_RE = re.compile(r"^(#\d{1,5}|[^\s,\"'#][^\s,\"']{0,255})$")
 PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9.\-]{3,50}$")
 APP_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9.]{0,63}$")
@@ -183,6 +183,9 @@ def build_plan(kind: str, sample: str, *, system_root: str = "C:\\Windows", expo
                           script_file=script, script_text=text,
                           notes=["Processes started from the installed package folder are labeled "
                                  "\"Linked via msix\"."])
+
+    if kind in SCAN_ONLY_KINDS:
+        raise PlanError(f"LocalRun only scans .{kind} files: Windows does not run them by itself.")
 
     if kind in SCRIPT_HOSTS:
         app, cmd = script_command(SCRIPT_HOSTS[kind], sample, progs)

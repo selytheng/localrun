@@ -16,9 +16,37 @@ _FROM_B64 = re.compile(r"(?i)(?:FromBase64String|atob|base64_decode|b64decode)\s
 _B64_BLOB = re.compile(r"(?<![A-Za-z0-9+/])([A-Za-z0-9+/]{120,}={0,2})(?![A-Za-z0-9+/])")
 
 
+# Microsoft Script Encoder (.vbe, .jse, <script language="VBScript.Encode">): "#@~^" + 6 characters + "==",
+# the text, 6 characters + "==^#~@". Every character has three replacements; ENC_ORDER picks one by position.
+# The tables were made from the output of Windows' own encoder (Scripting.Encoder).
+_ENCODED = re.compile(r"#@~\^.{6}==(.*?).{6}==\^#~@", re.S)
+_ENC_ORDER = "0120121221210212021200122102122100212120200120210212001220012021"
+_ENC_PLAIN = [c for c in (9, *range(32, 128)) if chr(c) not in "<>@"]
+_ENC_TABLES = [dict(zip(row, _ENC_PLAIN)) for row in (
+    b'7~ZE:yY\'vcbMQSR &Tq+f*X\x7f{01lIx_)$/93o!u(BFJ\\H6K}]jPi#\tpet,wD?m|C8^[nWL4r%VshUG25.dO;-Aaz"`kN=g',
+    b'i,er[fuLEv*C3B cJZ8y2Wl+FRO=p{Qz~;GAwV_&xndtg}h5"U:`jqoI\\]\'Y%|#m(19\x7f6T4bN0^s\tKa$MkD!7SXH.P-)?/',
+    b'dP"Ja^][B`#e_~ORz!F &c*vG%,)i\'gbAZf2sMCq9|SH1rnpI?Kj.\x7f(5}$-T7{=l4mN+0otkL3V:xWw;D/YE\\h6Xy\tu8UQ')]
+_ENC_ESCAPES = {"@&": "\n", "@#": "\r", "@*": ">", "@!": "<", "@$": "@"}
+
+
+def decode_script(data: str) -> str:
+    """The text between the markers of an encoded script."""
+    out, n = [], 0
+    for m in re.finditer(r"@[&#*!$]|.", data, re.S):
+        c = m.group()
+        if c in _ENC_ESCAPES:
+            out.append(_ENC_ESCAPES[c])
+        else:
+            code = _ENC_TABLES[int(_ENC_ORDER[n % 64])].get(ord(c))
+            out.append(chr(code) if code is not None else c)
+        if ord(c[0]) < 128:
+            n += 1
+    return "".join(out)
+
+
 @dataclass
 class DecodedBlob:
-    kind: str       # powershell -EncodedCommand / FromBase64String / base64 blob
+    kind: str       # powershell -EncodedCommand / FromBase64String / encoded script / base64 blob
     location: str
     encoded_preview: str
     decoded: str
@@ -73,10 +101,16 @@ def _try_b64(data: str, prefer_utf16: bool) -> str | None:
 
 
 def find_encoded(text: str, location: str = "script", depth: int = 2) -> list[DecodedBlob]:
-    """Decode PowerShell -EncodedCommand, FromBase64String(...) and long
-    base64 blobs. Decoded text is searched again (up to `depth` levels)."""
+    """Decode PowerShell -EncodedCommand, FromBase64String(...), encoded
+    VBScript / JScript and long base64 blobs. Decoded text is searched again (up to `depth` levels)."""
     found: list[DecodedBlob] = []
     seen: set[str] = set()
+    for m in _ENCODED.finditer(text):
+        where = f"{location} line {text.count(chr(10), 0, m.start()) + 1}"
+        decoded = decode_script(m.group(1))
+        found.append(DecodedBlob("encoded script (VBE / JSE)", where, m.group()[:60] + "...", decoded))
+        if depth > 1:
+            found.extend(find_encoded(decoded, f"{where} > decoded", depth - 1))
     for rx, kind, utf16 in ((_PS_ENC, "PowerShell -EncodedCommand", True),
                             (_FROM_B64, "FromBase64String / atob", False),
                             (_B64_BLOB, "base64 blob", False)):

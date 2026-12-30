@@ -7,14 +7,14 @@ start anywhere else.
 > **Current build: 1.0.0 (all phases)**: startup checks, file picker, static scan, evasion check, the run
 > (unelevated by default) with Sysmon, Procmon, FakeNet-NG, tshark, Autorunsc, PE-sieve / HollowsHunter and
 > PowerShell script block logging, run detection rules, one final score and verdict, the **5. Results** tabs and
-> the offline **report** folder (report.html, report.json, iocs.csv, captures, raw logs, dropped files zip).
+> the offline **report** folder (report.html, report.json, iocs.csv, screenshots, captures, raw logs, dropped files zip).
 
 ---
 
 ## Safety rules (read once)
 
 - Use LocalRun only inside a virtual machine that you can restore from a snapshot. Never use it on your real computer.
-- The sample is never uploaded anywhere. Hash lookups are off by default (`hash_lookups: false` in `config\config.yaml`).
+- The sample is never uploaded anywhere. LocalRun makes no online lookups.
 - Install everything (steps 1–8) **while the VM still has internet**. Then cut the network and take the clean snapshot (step 10).
 - After every analysis: copy the report out of the VM, then restore the clean snapshot.
 
@@ -84,6 +84,7 @@ tools\wireshark\tshark.exe      (+ the rest of the Wireshark folder)
 tools\pe-sieve\pe-sieve64.exe
 tools\hollows_hunter\hollows_hunter64.exe
 tools\SumatraPDF\SumatraPDF.exe (optional portable PDF reader)
+tools\innounp\innounp.exe      (optional: unpacks Inno Setup installers in the static scan)
 ```
 
 Some things can never be portable and must still be installed on the system: **Npcap** (a driver),
@@ -124,13 +125,14 @@ LocalRun needs **64-bit Python 3.12 or 3.13**.
 
 These are needed **only** to run document files. Without them, LocalRun blocks "Run now" for those file types only.
 
-**Don't need them?** Skip this step. In LocalRun, select **Microsoft Word**, **Microsoft Excel** or **PDF reader**
-under *Document apps* and press **Skip (not needed)**. For Word or Excel you can skip all of Microsoft Office at once.
+**Don't need them?** Skip this step. In LocalRun, select **Microsoft Word**, **Microsoft Excel**, **Microsoft PowerPoint** or **PDF reader**
+under *Document apps* and press **Skip (not needed)**. For an Office app you can skip all of Microsoft Office at once.
 A skipped app is shown in gray as *Skipped* and is no longer checked. Its file types can still be selected and
 scanned, but "Run now" stays blocked for them. Press **Don't skip** to undo. The choice is saved at the end of
 `config\config.yaml` (`skipped_apps`).
 
-- Microsoft Office (licensed, not part of FLARE-VM): needed for docx, docm, xlsx and xlsm.
+- Microsoft Office (licensed, not part of FLARE-VM): Word is needed for doc, docx, docm and rtf, Excel for xls,
+  xlsx, xlsm and xlsb, PowerPoint for ppt, pptx and pptm.
 - A PDF reader, for example `choco install adobereader -y` (Chocolatey community package): needed for pdf.
 
 ### Step 6 – Install the YARA rule set (YARA-Forge)
@@ -197,7 +199,11 @@ If PowerShell 7 is installed, LocalRun also turns it on for PowerShell 7 and reg
 3. LocalRun detects the real type **from the file content**:
    - If the extension does not match (for example an .exe named `invoice.pdf`), it warns you and asks whether to continue.
    - For text scripts with a wrong extension it asks which script type to use, because content cannot reliably tell bat from cmd or js from vbs.
-   - Unsupported types (legacy .doc/.xls, plain .zip, unknown data) are refused with the reason.
+   - A **zip, 7z or iso** is opened: LocalRun lists the files inside and you pick **one**. A password-protected archive
+     is tried with `infected` first (`archive_passwords` in `config.yaml`), then LocalRun asks for the password.
+     An archive inside the archive is opened the same way.
+   - **.sh** files are scanned only: Run now stays disabled, because Windows does not run them by itself.
+   - Unsupported types (Office templates, unknown data) are refused with the reason.
 4. The file is copied to `%USERPROFILE%\Downloads\LocalRun\<yyyymmddhhmmss>-<name>\` with a cleaned file
    name (if the extension was wrong, the real one is appended, e.g. `invoice.pdf.exe`). It is **not** opened or executed.
 5. The **static scan** starts by itself and LocalRun switches to tab **3. Static scan**. It reads the file with the
@@ -218,7 +224,7 @@ If PowerShell 7 is installed, LocalRun also turns it on for PowerShell 7 and reg
    - **Evasion check limited** (packed, obfuscated or unreadable parts): tick
      *"I understand the evasion check could not see inside this file"*.
 9. **Run now** is enabled only when: no step failed, all Run tools are Ready, the document app for this file type is
-   Ready (Office for docx/xlsm..., the PDF reader for pdf), and the needed checkboxes are ticked. The text next to
+   Ready (Word, Excel or PowerPoint for Office files, the PDF reader for pdf), and the needed checkboxes are ticked. The text next to
    the button says what is still missing. **Run now** opens the STEP 4 warning (step 12).
    **Exit** asks for confirmation and closes LocalRun (the working copy stays in the working folder).
 
@@ -236,11 +242,11 @@ restore the snapshot and start LocalRun again.
      *"I accept that this sample can reach the internet"*.
 3. Tick *"I took a clean VM snapshot"* and *"I understand this file may be malware"*. Options:
    - **Run elevated (as Administrator)** – off by default (see "How the sample is started").
-   - **Enable macros for this run** (docx/docm/xlsx/xlsm only).
+   - **Enable macros for this run** (Office files only).
    - **Maximum run time** – default from `max_run_minutes` in `config.yaml` (10 minutes).
    - dll: choose the **export** to call (from the list found in STEP 3, or an ordinal such as `#1`).
    - lnk: if the target is not a program (a document, URL or other file), tick *"Open this shortcut target"*.
-   - Documents: if Word/Excel/the PDF reader is already running, LocalRun asks you to close it first.
+   - Documents: if the Office app or PDF reader is already running, LocalRun asks you to close it first.
 4. Press **Run**. LocalRun switches to tab **4. Run** and, in this order:
    Office preparation → **Autorunsc baseline** (takes 1–3 minutes) → Sysmon collection → **Procmon** (raw PML) →
    FakeNet-NG (Simulated; waits until it listens) → **tshark** (all Npcap adapters) → creates the sample's process
@@ -252,7 +258,8 @@ restore the snapshot and start LocalRun again.
    - the **timer** (elapsed / maximum) and the **run log** (every step LocalRun took).
    1 minute before the maximum run time LocalRun warns you, then stops the run by itself.
    During the run PE-sieve scans every Sample process every 30 seconds and each new one within 2 seconds
-   (no dumps are written, only its JSON report).
+   (no dumps are written, only its JSON report). LocalRun looks at the screen every 2 seconds and keeps a
+   **screenshot** when it changed (at most 30; changes in LocalRun's own window do not count).
 6. Press **Stop**. LocalRun asks whether to **kill the sample's remaining processes** (listed), then:
    **final PE-sieve scan and HollowsHunter (before any process is killed)** → kills (if you said Yes) → reads the
    last Sysmon events → Procmon `/Terminate` → stops FakeNet-NG with its stop-flag file (force-closes it after 30 s)
@@ -274,6 +281,7 @@ restore the snapshot and start LocalRun again.
 | `autoruns_before.csv` / `autoruns_after.csv` | Autorunsc output before the launch and after Stop. |
 | `scriptblocks.json` | PowerShell script blocks (event 4104) of Sample processes. |
 | `memscan\` | PE-sieve and HollowsHunter reports (JSON / text; no dumps). |
+| `screenshots\` | Pictures of the screen during the run. |
 | `processes.json` | Every shown process (Sample / Linked / Injected / Possibly linked) and LocalRun's own, with the link reason. |
 | `sysmon_events.jsonl` | Every Sysmon event of the run (Sample and Background), one JSON per line, with its origin and label. |
 | `run_log.txt` | The run log. |
@@ -305,18 +313,26 @@ to start it with LocalRun's Administrator rights instead.
 | msix | PowerShell running `run\msix_launch.ps1`: `Add-AppxPackage`, then starts `shell:AppsFolder\<family>!<app>` |
 | ps1 | `powershell.exe -ExecutionPolicy Bypass -File <ps1>` |
 | bat / cmd | `cmd.exe /d /s /c ""<file>""` |
-| vbs / js | `wscript.exe <file>` |
-| docx/docm/xlsx/xlsm/pdf | the program that opens it (WINWORD, EXCEL, the PDF reader) with the file path |
+| vbs / vbe / js / jse / wsf | `wscript.exe <file>` |
+| hta | `mshta.exe <file>` |
+| Office files, pdf | the program that opens it (WINWORD, EXCEL, POWERPNT, the PDF reader) with the file path |
+| sh | not run (static scan only) |
 | lnk | the shortcut's target, started directly with its arguments and working folder (not through the Windows shell) |
 
 #### Which processes belong to the sample
 
 - **Sample**: the ROOT (found by its PID **and** start time in Sysmon event 1, never by name) and every process
   started from it (ProcessGuid → ParentProcessGuid).
-- **Linked via ...**: only these proven links: msi custom actions (started by the Windows Installer service during
-  the install), msix (image inside the installed package folder), a service or scheduled task the sample created
-  (`sc.exe create`, the service `ImagePath` registry value, `schtasks /create /tr`, `New-ScheduledTaskAction`) and
-  then a process starting from that program, and a WMI command-line consumer.
+- **Linked via ...**: only these proven links:
+  - the **Windows Installer service** while an `msiexec` client of the sample is running (an msi, or an exe that
+    wraps an msi). The files and registry keys it writes in that time, and the custom actions it starts, count as the
+    sample's work. It is never offered for killing;
+  - msix (image inside the installed package folder);
+  - a service or scheduled task the sample created with a command (`sc.exe create`, the service `ImagePath` registry
+    value, `schtasks /create /tr`, `New-ScheduledTaskAction`) and then a process starting from that program, or one
+    created through the Windows API that runs a file the sample wrote (or the sample itself);
+  - a WMI command-line consumer.
+
   Sysmon's WMI events (19–21) do not record which process created the subscription, so a subscription created during
   the run while the sample was running is labeled *"Linked via timing"*.
 - **Injected by sample**: a process the sample opened with `CreateRemoteThread` (event 8) or with injection rights
@@ -329,7 +345,7 @@ to start it with LocalRun's Administrator rights instead.
 
 #### Monitors you can turn off
 
-`config.yaml` → `monitors:` turns Procmon, tshark, Autorunsc, the memory scans or the 4104 reading off. A monitor
+`config.yaml` → `monitors:` turns Procmon, tshark, Autorunsc, the memory scans, the 4104 reading or the screenshots off. A monitor
 that is off (or not found) is listed under **Monitoring notes** in the results and the report, so you know which
 part of the picture is missing.
 
@@ -340,6 +356,9 @@ Tab **5. Results** has these tabs:
 | Tab | Content |
 |---|---|
 | Summary | Verdict, score, detections per severity, the **reason for every point**, the evasion result, INCOMPLETE / Inconclusive reasons, warnings and monitoring notes. |
+| ATT&CK | The MITRE ATT&CK techniques of all detections (static scan and run), by tactic. |
+| Timeline | What the sample did, in order: programs, notable files and registry changes, network, scripts, screenshots. |
+| Screenshots | Pictures of the screen, taken when it changed. |
 | Process tree | ROOT first; PID, severity, how it is linked, user, integrity, times, path, command line. |
 | Files | Path, action (created / deleted / renamed / written / credential read), SHA256, process, label, severity. |
 | Registry & persistence | Autorunsc differences (added / changed / removed, and whether a Sample event made the change) and the sample's registry changes. |
@@ -356,9 +375,10 @@ The **report** is saved in `report\<yyyymmddhhmmss>-<file name>\` inside the Loc
 
 | File | Content |
 |---|---|
-| `report.html` | Everything above in one offline page. Every value is escaped and a Content-Security-Policy blocks all scripts, so the page cannot run code from the sample. |
+| `report.html` | Everything above in one offline page. Every value is escaped and a Content-Security-Policy blocks all scripts, so the page cannot run code from the sample. The screenshots are inside the page; it loads nothing from outside. |
 | `report.json` | The same data for scripts. |
 | `iocs.csv` | type, value, severity, reason (cells that start with `=`, `+`, `-` or `@` get a leading `'`, so a spreadsheet does not run them as formulas). |
+| `screenshots\` | The screenshots as JPG files. |
 | `network\` | `capture.pcapng` and FakeNet-NG's capture files. |
 | `logs\` | `sysmon.evtx`, `procmon.pml` / `.csv`, `fakenet.log`, `autoruns_before/after.csv`, the run log, events, memory scan reports, script blocks. |
 | `static\` | The static scan results. |
@@ -373,13 +393,18 @@ then **restore the clean snapshot** before the next file.
 
 | File type | Steps (each with a timeout from `config.yaml` → `timeouts`) |
 |---|---|
-| all files | MD5, SHA1, SHA256, size, entropy; strings; URLs and IPs (invalid IPs and version numbers such as `FileVersion 1.0.0.1` are skipped); YARA-Forge rules; `evasion.yar` |
+| all files | MD5, SHA1, SHA256, size, entropy; files **padded** with empty data to look big; strings (the first 64 MB and the last 16 MB); URLs and IPs (invalid IPs and version numbers such as `FileVersion 1.0.0.1` are skipped); YARA-Forge rules; `evasion.yar` |
 | exe, dll | digital signature (PowerShell `Get-AuthenticodeSignature`); pefile: 32/64-bit, sections with entropy, imports, exports (dll), overlay, packer signs; Detect It Easy; capa; FLOSS |
 | msi, msix | signature (msi); Detect It Easy; 7-Zip lists and **extracts** the package into `static\extracted\` (cabinets inside an msi too) and scans every extracted file with YARA, strings and the evasion rules. Nothing extracted is run. |
-| docx, docm, xlsx, xlsm | oletools: VBA and Excel 4.0 macros, auto-run triggers (AutoOpen, Workbook_Open...), suspicious keywords, VBA stomping; remote templates and external objects; DDE fields |
+| exe installers | the same, and the files inside: NSIS and self-extracting 7-Zip / zip / cab installers are unpacked like an msi, and so is an msi or 7z inside them. **Inno Setup** needs `innounp` or `innoextract` in `tools\` (optional); without it the report says that the files were not unpacked. |
+| doc, docx, docm, xls, xlsx, xlsm, xlsb, ppt, pptx, pptm | oletools: VBA and Excel 4.0 macros, auto-run triggers (AutoOpen, Workbook_Open...), suspicious keywords, VBA stomping; remote templates and external objects; DDE; embedded files; slides that start a program |
+| rtf | embedded files and objects, object types used by exploits (Equation Editor, OLE2Link), DDE, remote template |
 | pdf | pdfid keyword counts (/JS, /OpenAction, /Launch, /EmbeddedFile...); LocalRun decodes Flate streams to read the JavaScript |
 | lnk | LECmd and LocalRun's own parser: target, arguments, working folder, window state |
-| bat, cmd, ps1, vbs, js | script text; encoded commands (`-enc`, `FromBase64String`, long base64, decoded up to 2 levels); download commands; obfuscation |
+| bat, cmd, ps1, vbs, vbe, js, jse, wsf, hta, sh | script text; encoded commands (`-enc`, `FromBase64String`, long base64, encoded VBScript / JScript, decoded up to 2 levels); download commands; obfuscation |
+
+Limits for packages and installers (`config.yaml` → `static_scan`): at most 2,000 files / 1 GB are unpacked and 500 files
+are scanned. Above that LocalRun takes **programs and scripts first** and says how many files were left out.
 
 ### Large programs (why capa and FLOSS can take a long time)
 
@@ -409,7 +434,17 @@ shadow copy deletion, mass renames, ransom notes, LSASS access, credential dumpi
 reads, encoded PowerShell, download cradles, LOLBins, Office / PDF reader / script host children, raw disk access,
 ADS, attack-tool pipes, AMSI bypass and more. Built-in checks add: a file the sample wrote and then started, injection
 (event 8 / 10), PE-sieve / HollowsHunter findings, new autostart entries and Possibly linked processes.
-Each rule is counted once. **Only Sample events (including Linked and Injected) add points**; Possibly linked and
+Each rule is counted once.
+
+**Installers:** "wrote and ran a file", "added a service" and the new autostart entry of that service get fewer points
+(`signed_severity` in the rules file) only when the sample **and** that file have a valid signature from the same
+publisher, the file is the same one Sysmon saw running (SHA256), and the sample did not change a certificate store. They
+are still listed. Unsigned installers score as before. LocalRun is offline, so it cannot see whether a certificate was
+revoked.
+
+**Browser credentials:** only a successful read is Critical. Checking whether a browser profile exists is Low.
+
+**Only Sample events (including Linked and Injected) add points**; Possibly linked and
 Background never do (a HollowsHunter finding in a Background process is shown with no points).
 The **final score** = static detections + run detections, at most 100.
 
@@ -445,6 +480,18 @@ In YAML, put patterns that contain `:` or start with `[`, `{`, `*`, `&`, `!`, `%
 | `rules\yara\evasion.yar` | YARA evasion rules; `meta: strength = "strong"` or `"weak"` |
 
 ---
+
+## Test checklist for installers, new file types and the new report (please report back)
+
+Start each run from the clean snapshot.
+
+1. **A signed installer** you trust (exe): "Runs a file it wrote itself" and "service" show fewer points and name the
+   publisher. An unsigned installer still scores as before.
+2. **An msi**: the Windows Installer service and its custom actions are *Linked*, and the files and Run keys it writes are
+   in the Files and Registry tabs.
+3. **A PDF or Office file**: tab 5 shows screenshots of it, the timeline and the ATT&CK table; `report.html` shows them too.
+4. **An NSIS or 7-Zip installer**: the static scan lists the files inside.
+5. **A zip with a password**: LocalRun lists the files and you pick one.
 
 ## Test checklist for phases 3 and 4 (please report back)
 
@@ -523,12 +570,13 @@ These are built from documentation, but please confirm them, because each one ch
 | capa / FLOSS / diec | `-j` prints JSON to stdout (verified with capa 9.3, FLOSS 3.1.1, diec 3.10 on Linux; please confirm with your Windows versions). |
 | LECmd | `LECmd.exe -f <file> --csv <dir> --csvf lecmd.csv -q` writes a CSV with columns `LocalPath`, `Arguments`, `WorkingDirectory`, `IconLocation` (LocalRun's own .lnk parser fills any gap). |
 | Signature | `Get-AuthenticodeSignature` works for exe, dll and msi (not used for msix). |
-| 7-Zip | `7z x` opens msi and msix files and the .cab files inside an msi. |
+| 7-Zip | `7z x` opens msi, msix, zip, 7z, iso, NSIS and self-extracting files and the .cab files inside an msi. `7za.exe` alone cannot open msi, iso and NSIS. |
+| innounp / innoextract | `innounp -x -b -d<folder> <setup.exe>` and `innoextract -s -d <folder> <setup.exe>` unpack without asking. |
 | Unelevated launch | `CreateProcessWithTokenW` with the explorer.exe token works from an elevated LocalRun (needs the Secondary Logon service not Disabled). |
 | Sysmon reader | Two ways: pywin32 `EvtQuery` / `EvtNext` / `EvtRender`, or `wevtutil qe`. Before every run LocalRun starts a marker process (`cmd /c rem LocalRun-Reader-Test-...`) and uses the first way that returns its Sysmon event (`sysmon: reader_modes` in `config.yaml`). The run log says which one. |
 | FakeNet-NG | Options `--stop-flag`, `--log-file`, `--no-pause` (and `--config-file`), used only if `fakenet.exe -h` lists them. With its default config it listens on TCP 80 and UDP 53 (`fakenet: ready_tcp_ports / ready_udp_ports` in `config.yaml`). |
 | Sysmon archive | Deleted files are in `C:\LocalRunArchive` with the SHA256 in the file name; LocalRun copies them with `robocopy /B` (the folder is SYSTEM-only). |
-| Office macros | `HKCU\Software\Microsoft\Office\16.0\<Word or Excel>\Security\VBAWarnings = 1` enables macros (Office 2016–2021 / 365). Change `office_macros:` in `config.yaml` for other versions. |
+| Office macros | `HKCU\Software\Microsoft\Office\16.0\<Word, Excel or PowerPoint>\Security\VBAWarnings = 1` enables macros (Office 2016–2021 / 365). Change `office_macros:` in `config.yaml` for other versions. |
 
 ---
 
@@ -565,8 +613,8 @@ localrun\static_scan\     STEP 2 file type + copy; STEP 3 static scan (scanner, 
 localrun\evasion\         STEP 3B evasion check engine
 localrun\run\             STEP 4-6: launch plans, ROOT creation (de-elevated, suspended), Sysmon reader, process
                           tracking and links, FakeNet-NG, Office macro override, dropped files, the run session
-localrun\monitors\        Procmon, tshark, Autorunsc, PE-sieve / HollowsHunter, PowerShell 4104, FakeNet-NG log, Sysmon .evtx export
-localrun\detection\       severity, scoring, the static and run rule engines, the final results
+localrun\monitors\        screenshots, Procmon, tshark, Autorunsc, PE-sieve / HollowsHunter, PowerShell 4104, FakeNet-NG log, Sysmon .evtx export
+localrun\detection\       severity, scoring, the static and run rule engines, the final results, MITRE ATT&CK names (attack\)
 localrun\report\          report folder: report.html (CSP, escaped), report.json, iocs.csv, logs, captures
 localrun\gui\             PySide6 window (all slow work runs in worker threads)
 localrun\util\            process runner with timeouts, registry wrapper, file name cleaning
@@ -578,6 +626,7 @@ rules\yara\evasion.yar    YARA evasion rules (strong / weak), checked at startup
 rules\yara\forge\         put the YARA-Forge rule set here
 tools\                    optional portable tools, used before system tools (see tools\README.txt)
 sysmon\localrun-sysmon.xml  Sysmon config for this sandbox
+tests\                    automatic tests (they start no sample): .venv\Scripts\python -m pytest
 data\                     logs, temporary probe files, saved state (created at runtime)
 report\                   one folder per run (created at runtime): copy it out of the VM
 ```
