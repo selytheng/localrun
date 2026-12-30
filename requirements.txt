@@ -1,0 +1,11 @@
+# LocalRun Python packages. Use 64-bit Python 3.12 or 3.13 on FLARE-VM.
+# (Dec 2026: yara-python has no Windows wheel for Python 3.14 yet.)
+# Install BEFORE taking the clean snapshot (needs internet):
+#   .venv\Scripts\python -m pip install -r requirements.txt
+PySide6-Essentials==6.12.1
+PyYAML==6.0.5
+pywin32==312 ; sys_platform == "win32"
+yara-python==4.5.4
+oletools==0.60.2
+pefile==2024.8.26
+olefile==0.47

@@ -1,0 +1,162 @@
+# Tools LocalRun requires. You can correct names, search folders and install
+# commands here.
+#   group:  static = needed for "Select file";  run = needed for "Run now"
+#   exe:    file names to look for (first match wins)
+#   local:  sub-folders of the LocalRun tools folder (tools\) to look in first
+#   search: system folders to search (2 levels deep); %VARS% are expanded; * allowed
+#
+# Search order for every tool:
+#   1. a path set with the Browse button
+#   2. the LocalRun tools folder: tools\<local folder>\ first, then anywhere in tools\ (3 levels)
+#   3. the system folders in "search"
+#   4. PATH
+#   install: command shown to you. Package names marked (verified) were checked
+#            against the FLARE-VM package list (mandiant/VM-Packages wiki) in Dec 2026.
+#
+# FLARE-VM installs tools into %RAW_TOOLS_DIR%, so it is the first system folder.
+
+tools:
+  # ---------------------------------------------------------------- static
+  yara:
+    name: YARA
+    group: static
+    exe: [yara64.exe, yara.exe]
+    local: [yara]   # sub-folders of the LocalRun tools folder to look in first
+    search: ["%RAW_TOOLS_DIR%\\yara", "%RAW_TOOLS_DIR%", "%ChocolateyInstall%\\lib\\yara.vm\\tools"]
+    install: "choco install yara.vm -y   (verified)  and  pip install -r requirements.txt  (yara-python)"
+
+  capa:
+    name: capa
+    group: static
+    exe: [capa.exe]
+    local: [capa]   # sub-folders of the LocalRun tools folder to look in first
+    search: ["%RAW_TOOLS_DIR%\\capa", "%RAW_TOOLS_DIR%", "%ChocolateyInstall%\\lib\\capa.vm\\tools"]
+    install: "choco install capa.vm -y   (verified)"
+
+  floss:
+    name: FLOSS
+    group: static
+    exe: [floss.exe]
+    local: [floss]   # sub-folders of the LocalRun tools folder to look in first
+    search: ["%RAW_TOOLS_DIR%\\floss", "%RAW_TOOLS_DIR%", "%ChocolateyInstall%\\lib\\floss.vm\\tools"]
+    install: "choco install floss.vm -y   (verified)"
+
+  die:
+    name: Detect It Easy (diec)
+    group: static
+    exe: [diec.exe]
+    local: [die, detect-it-easy, DIE]   # sub-folders of the LocalRun tools folder to look in first
+    search: ["%RAW_TOOLS_DIR%\\die", "%RAW_TOOLS_DIR%", "%ChocolateyInstall%\\lib\\die.vm\\tools"]
+    install: "choco install die.vm -y   (verified)"
+
+  oletools:
+    name: oletools
+    group: static
+    kind: python   # used as a Python library, checked by import
+    modules: [oletools.olevba, oletools.oleid]
+    install: "pip install -r requirements.txt   (no FLARE-VM package found for oletools)"
+
+  pefile:
+    name: pefile
+    group: static
+    kind: python   # used as a Python library, checked by import
+    modules: [pefile]
+    install: "pip install -r requirements.txt"
+
+  pdfid:
+    name: pdfid
+    group: static
+    exe: [pdfid.py, pdfid.exe]
+    local: [pdfid, didier-stevens-suite]   # sub-folders of the LocalRun tools folder to look in first
+    search: ["%RAW_TOOLS_DIR%\\didier-stevens-suite", "%RAW_TOOLS_DIR%\\pdfid", "%RAW_TOOLS_DIR%",
+             "%ChocolateyInstall%\\lib\\didier-stevens-suite.vm\\tools"]
+    install: >-
+      choco install didier-stevens-suite.vm -y   (UNVERIFIED that it contains pdfid.py; if not, download
+      pdfid.py from Didier Stevens' site and use Browse to select it)
+
+  7zip:
+    name: 7-Zip
+    group: static
+    exe: [7z.exe, 7za.exe]   # 7z.exe needs 7z.dll in the same folder; 7za.exe is standalone
+    local: [7zip, 7-zip, 7-Zip]   # sub-folders of the LocalRun tools folder to look in first
+    search: ["%ProgramFiles%\\7-Zip", "%RAW_TOOLS_DIR%\\7zip"]
+    install: "choco install 7zip.vm -y   (verified)"
+
+  lecmd:
+    name: LECmd
+    group: static
+    exe: [LECmd.exe]
+    local: [lecmd, LECmd]   # sub-folders of the LocalRun tools folder to look in first
+    search: ["%RAW_TOOLS_DIR%\\lecmd", "%RAW_TOOLS_DIR%\\LECmd", "%RAW_TOOLS_DIR%",
+             "%ChocolateyInstall%\\lib\\lecmd.vm\\tools"]
+    install: "choco install lecmd.vm -y   (verified)"
+
+  # ---------------------------------------------------------------- run
+  sysmon:
+    name: Sysmon
+    group: run
+    exe: [Sysmon64.exe, Sysmon.exe]
+    local: [sysinternals, sysmon]   # sub-folders of the LocalRun tools folder to look in first
+    search: ["%RAW_TOOLS_DIR%\\sysinternals", "%ChocolateyInstall%\\lib\\sysinternals.vm\\tools",
+             "%SystemRoot%\\Sysmon64.exe", "%SystemRoot%\\Sysmon.exe"]
+    install: >-
+      choco install sysinternals.vm -y   (verified; contains Sysmon) then install the service:
+      Sysmon64.exe -accepteula -i "{sysmon_config}"   (or press Fix after the tool is found)
+
+  procmon:
+    name: Process Monitor
+    group: run
+    exe: [Procmon64.exe, Procmon.exe]
+    local: [sysinternals, procmon]   # sub-folders of the LocalRun tools folder to look in first
+    search: ["%RAW_TOOLS_DIR%\\sysinternals", "%ChocolateyInstall%\\lib\\sysinternals.vm\\tools"]
+    install: "choco install sysinternals.vm -y   (verified)"
+
+  autorunsc:
+    name: Autorunsc
+    group: run
+    exe: [autorunsc64.exe, autorunsc.exe]
+    local: [sysinternals, autoruns]   # sub-folders of the LocalRun tools folder to look in first
+    search: ["%RAW_TOOLS_DIR%\\sysinternals", "%ChocolateyInstall%\\lib\\sysinternals.vm\\tools"]
+    install: "choco install sysinternals.vm -y   (verified)"
+
+  fakenet:
+    name: FakeNet-NG
+    group: run
+    exe: [fakenet.exe]
+    local: [fakenet-ng, fakenet]   # sub-folders of the LocalRun tools folder to look in first
+    search: ["%RAW_TOOLS_DIR%\\fakenet-ng", "%RAW_TOOLS_DIR%\\fakenet", "%RAW_TOOLS_DIR%",
+             "%ChocolateyInstall%\\lib\\fakenet-ng.vm\\tools"]
+    install: "choco install fakenet-ng.vm -y   (verified)"
+
+  tshark:
+    name: tshark (Wireshark)
+    group: run
+    exe: [tshark.exe]
+    local: [wireshark, Wireshark]   # sub-folders of the LocalRun tools folder to look in first
+    search: ["%ProgramFiles%\\Wireshark"]
+    install: "choco install wireshark.vm -y   (verified)"
+
+  npcap:
+    name: Npcap
+    group: run
+    kind: service   # checked as a driver/service, after tshark
+    service: npcap
+    install: "choco install npcap.vm -y   (verified). Loopback support must be enabled."
+
+  pesieve:
+    name: PE-sieve
+    group: run
+    exe: [pe-sieve64.exe, pe-sieve.exe, pe-sieve32.exe]
+    local: [pe-sieve, pesieve]   # sub-folders of the LocalRun tools folder to look in first
+    search: ["%RAW_TOOLS_DIR%\\pe-sieve", "%RAW_TOOLS_DIR%\\pesieve", "%RAW_TOOLS_DIR%",
+             "%ChocolateyInstall%\\lib\\pesieve.vm\\tools"]
+    install: "choco install pesieve.vm -y   (verified)"
+
+  hollowshunter:
+    name: HollowsHunter
+    group: run
+    exe: [hollows_hunter64.exe, hollows_hunter.exe, hollows_hunter32.exe]
+    local: [hollows_hunter, hollowshunter]   # sub-folders of the LocalRun tools folder to look in first
+    search: ["%RAW_TOOLS_DIR%\\hollows_hunter", "%RAW_TOOLS_DIR%\\hollowshunter", "%RAW_TOOLS_DIR%",
+             "%ChocolateyInstall%\\lib\\hollowshunter.vm\\tools"]
+    install: "choco install hollowshunter.vm -y   (verified)"

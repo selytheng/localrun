@@ -1,0 +1,39 @@
+# Paths starting with "/" match only at the repository root.
+# Keep that slash on /report/: localrun/report/ is source code and must be committed.
+
+# --- Created by LocalRun at runtime ---
+# Logs, probe files, saved state
+/data/
+# Analysis reports: can hold malware (dropped_files.zip), captures and logs
+/report/
+# Temporary copy written while saving config.yaml
+/config/*.tmp
+
+# Run artifacts, in case one is copied into the repository by hand
+dropped_files.zip
+*.pml
+*.pcap
+*.pcapng
+*.evtx
+
+# --- Downloaded during setup, not part of the source ---
+# Portable tools (README step 2b)
+/tools/*
+!/tools/README.txt
+# YARA-Forge rule set (README step 6)
+/rules/yara/forge/*
+!/rules/yara/forge/README.txt
+
+# --- Python ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# --- Editor / OS ---
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store

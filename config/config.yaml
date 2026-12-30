@@ -1,0 +1,234 @@
+# LocalRun settings. Edit with Notepad; keep the indentation (spaces, not tabs).
+# Relative paths are relative to the LocalRun folder.
+
+# LocalRun tools folder. Tools put here are used BEFORE tools installed on the
+# system (a path set with Browse still comes first). See tools\README.txt.
+local_tools_dir: "tools"
+
+# Where the sample is copied before analysis (never run from its original place).
+work_dir: "%USERPROFILE%\\Downloads\\LocalRun"
+report_dir: "report"
+max_sample_size_mb: 512
+
+# Hash lookups on online services. Off by default. The sample is never uploaded.
+hash_lookups: false
+
+# Maximum run time of a run (STEP 5). LocalRun warns 1 minute before, then stops the run.
+max_run_minutes: 10
+# Every monitoring tool in use is checked this often during a run.
+watchdog_interval_seconds: 2
+
+# Run settings (STEP 5 / STEP 6).
+run:
+  sysmon_poll_seconds: 1          # how often new Sysmon events are read
+  stop_settle_seconds: 3          # wait for the last Sysmon events before collection stops
+  warn_before_end_seconds: 60
+  max_events_in_memory: 200000    # Sample events shown; every event is also saved to sysmon_events.jsonl
+  background_events_kept: 5000    # most recent Background events kept for "Show Background events"
+  tracking:
+    # ROOT = the Sysmon event 1 with the PID LocalRun created and this close a start time.
+    root_match_tolerance_seconds: 2
+    # A process started by one of these during the run, with no proven link, is "Possibly linked".
+    possibly_linked_parents: [WmiPrvSE.exe, dllhost.exe]
+    # Parents of processes started by a WMI CommandLineEventConsumer.
+    wmi_consumer_hosts: [WmiPrvSE.exe, scrcons.exe]
+    # ProcessAccess (event 10) rights from a Sample process that mark the target "Injected by sample".
+    # A mask counts when all its bits are granted.
+    injection_access_masks:
+      - "0x0028"    # VM_OPERATION + VM_WRITE
+      - "0x000A"    # VM_OPERATION + CREATE_THREAD
+      - "0x1F0FFF"  # PROCESS_ALL_ACCESS
+  dropped_files:
+    zip_password: infected
+    max_files: 500
+    max_total_mb: 512
+
+# FakeNet-NG ("Simulated" network mode).
+fakenet:
+  config_file: ""              # empty = FakeNet-NG's own default.ini
+  start_timeout_seconds: 90    # wait this long for its listeners
+  stop_wait_seconds: 30        # after creating the stop-flag file
+  # FakeNet-NG logs no "started" line: it counts as running when these ports listen.
+  ready_tcp_ports: [80]
+  ready_udp_ports: [53]
+  process_names: [fakenet]
+
+# "Enable macros for this run" (Office documents). The exact old values are saved first
+# (data/state/office_macro_backup.json) and restored at Stop. 1 = enable all macros.
+# Monitors (STEP 5 / STEP 6)
+monitors:
+  procmon: true          # false: run without Procmon (no credential-file reads, renames from Procmon)
+  tshark: true           # false: no packet capture
+  autorunsc: true        # false: no autostart baseline / differences
+  memory_scans: true     # PE-sieve during the run, PE-sieve + HollowsHunter at Stop
+  scriptblock_logging: true   # read PowerShell event 4104 after Stop
+  # A monitor that is turned on but not Ready in the startup checks stops the run from starting.
+
+procmon:
+  # Optional Procmon configuration (.pmc) with a filter, applied when the PML is exported to CSV.
+  # Empty: no filter (LocalRun only reads file writes, renames, deletes and credential-file reads).
+  filter_pmc: ""
+  credential_patterns: []     # extra regular expressions for credential files (added to the built-in list)
+
+autorunsc:
+  args: ["-accepteula", "-nobanner", "-a", "*", "-c", "-h"]
+
+memory_scans:
+  pesieve_every_seconds: 30   # PE-sieve on every Sample process this often
+  new_process_check_seconds: 2   # and on each new Sample process within this time
+
+office_macros:
+  values:
+    - {hive: HKCU, key: "Software\\Microsoft\\Office\\16.0\\Word\\Security", name: VBAWarnings, type: 4, value: 1}
+    - {hive: HKCU, key: "Software\\Microsoft\\Office\\16.0\\Excel\\Security", name: VBAWarnings, type: 4, value: 1}
+
+# Timeouts in seconds for external tools. A timeout counts as a failure.
+timeouts:
+  default: 120
+  capa: 600
+  floss: 600
+  hollows_hunter: 600
+  autorunsc: 300
+  procmon_csv: 300
+  pesieve: 120          # one PE-sieve scan of one process
+  tshark_read: 300      # reading the capture after Stop
+  scriptblock: 120      # reading PowerShell event 4104 after Stop
+  sysmon_export: 300    # wevtutil export of the run's Sysmon events (.evtx)
+  sysmon_install: 180
+  # static scan (STEP 3). "Retry" can multiply these for one retry.
+  die: 120
+  pdfid: 120
+  lecmd: 120
+  7zip_extract: 300     # list + extract + scan the files inside an msi / msix
+  signature: 120
+  yara_scan: 300
+  hashes: 300
+  strings: 300
+  pe_analysis: 120
+  office_analysis: 180
+  pdf_analysis: 180
+  lnk_analysis: 60
+  script_analysis: 60
+
+# capa and FLOSS disassemble ALL code of a program (vivisect). Their run time grows with the amount
+# of code: measured about 550 s per MB of code with both running on a 2-CPU machine (a 540 KB-code
+# program took 5 minutes). For programs, their timeout is raised to at least
+#   base timeout + 2 x seconds_per_mb x MB of code   (never more than max_timeout).
+code_analysis:
+  seconds_per_mb: 600        # speed estimate used for the time estimate and the timeout
+  ask_above_minutes: 15      # longer estimate: ask "Full analysis" or "Quick scan" before scanning
+  max_timeout: 14400         # 4 hours
+
+# Static scan limits.
+static_scan:
+  strings_max_mb: 64             # read at most this much of a file for strings
+  pdf_max_mb: 256
+  archive_max_files: 2000        # msi / msix: do not extract packages bigger than this
+  archive_max_total_mb: 1024
+  archive_max_scanned_files: 500 # scan at most this many extracted files
+
+checks:
+  parallel_workers: 4
+
+# FLARE-VM detection: at least `required_signals` of these must be found.
+# Verify these names on your FLARE-VM (phase 1A test step) and fix them here if needed.
+flarevm:
+  required_signals: 2
+  signals:
+    common_dir_env: [VM_COMMON_DIR]
+    tools_dir_env: [TOOL_LIST_DIR, RAW_TOOLS_DIR]
+    choco_vm_packages:
+      - "%ChocolateyInstall%\\lib\\*.vm"
+      - "C:\\ProgramData\\chocolatey\\lib\\*.vm"
+
+# VM detection from WMI (Win32_ComputerSystem / Win32_BIOS).
+# A signature matches if the field contains the text (case-insensitive).
+# Use "all:" when several fields must match together.
+# Fields: Manufacturer, Model, BIOSManufacturer, BIOSVersion, BIOSSerial
+vm_signatures:
+  - {name: VMware, field: Manufacturer, contains: "VMware"}
+  - {name: VMware, field: Model, contains: "VMware"}
+  - {name: VMware, field: BIOSSerial, contains: "VMware"}
+  - {name: VirtualBox, field: Model, contains: "VirtualBox"}
+  - {name: VirtualBox, field: Manufacturer, contains: "innotek"}
+  - {name: VirtualBox, field: BIOSVersion, contains: "VirtualBox"}
+  - name: Hyper-V
+    all:
+      - {field: Manufacturer, contains: "Microsoft Corporation"}
+      - {field: Model, contains: "Virtual Machine"}
+  - {name: QEMU/KVM, field: Manufacturer, contains: "QEMU"}
+  - {name: QEMU/KVM, field: Model, contains: "KVM"}
+  - {name: QEMU/KVM, field: Model, contains: "Standard PC ("}
+  - {name: QEMU/KVM, field: BIOSManufacturer, contains: "SeaBIOS"}
+  - {name: Parallels, field: Manufacturer, contains: "Parallels"}
+  - {name: Parallels, field: Model, contains: "Parallels"}
+  - {name: Xen, field: Manufacturer, contains: "Xen"}
+
+sysmon:
+  config_file: "sysmon/localrun-sysmon.xml"
+  # A harmless rule value in localrun-sysmon.xml that shows up in "sysmon -c".
+  # It proves the LocalRun config is the one loaded.
+  config_marker: "LocalRun-Config-Marker-v1"
+  service_names: [Sysmon64, Sysmon]
+  driver_name: SysmonDrv
+  log_name: "Microsoft-Windows-Sysmon/Operational"
+  # Sysmon copies deleted files here (event 23); must match <ArchiveDirectory> in the Sysmon config.
+  archive_dir: "%SystemDrive%\\LocalRunArchive"
+  min_log_size_mb: 1024
+  test_event_wait_seconds: 15
+  # How the run reads new Sysmon events. Before the sample starts LocalRun proves the reader works
+  # (a marker process must come back within reader_test_seconds); if not, it tries the next way.
+  reader_modes: [evtapi, wevtutil]
+  reader_test_seconds: 15
+
+yara:
+  ruleset_dir: "rules/yara/forge"
+  # LocalRun reads the release date from the first of these files that exists.
+  version_files: [VERSION.txt, version.txt]
+  warn_if_older_than_days: 120
+  ruleset_install: >-
+    Download the YARA-Forge "core" rule package from https://github.com/YARAHQ/yara-forge/releases
+    (do this before cutting the network), extract the .yar file into rules\yara\forge\ and create
+    rules\yara\forge\VERSION.txt containing the release tag (for example 20261220). See README step 6.
+  evasion_rules: "rules/yara/evasion.yar"
+
+# Document apps are optional. A missing one blocks "Run now" only for its own
+# file types. Press "Skip" in LocalRun (or list its id under skipped_apps at the
+# end of this file) to mark it as not needed: it is then not checked, and its
+# files can still be selected and scanned, but not run.
+documents:
+  macro_backup_file: "data/state/office_macro_backup.json"
+  apps:
+    - id: office_word
+      suite: Microsoft Office   # Skip offers to skip the whole suite
+      name: Microsoft Word
+      exe: [WINWORD.EXE]
+      file_types: [docx, docm]
+      fallback_paths:
+        - "%ProgramFiles%\\Microsoft Office\\root\\Office16\\WINWORD.EXE"
+        - "%ProgramFiles(x86)%\\Microsoft Office\\root\\Office16\\WINWORD.EXE"
+      install: "Install Microsoft Office (licensed; not part of FLARE-VM). Then press Check again."
+    - id: office_excel
+      suite: Microsoft Office   # Skip offers to skip the whole suite
+      name: Microsoft Excel
+      exe: [EXCEL.EXE]
+      file_types: [xlsx, xlsm]
+      fallback_paths:
+        - "%ProgramFiles%\\Microsoft Office\\root\\Office16\\EXCEL.EXE"
+        - "%ProgramFiles(x86)%\\Microsoft Office\\root\\Office16\\EXCEL.EXE"
+      install: "Install Microsoft Office (licensed; not part of FLARE-VM). Then press Check again."
+    - id: pdf_reader
+      name: PDF reader
+      exe: [Acrobat.exe, AcroRd32.exe, SumatraPDF.exe, FoxitPDFReader.exe, FoxitReader.exe]
+      local: [SumatraPDF, pdf-reader]   # a portable PDF reader can go in tools\
+      file_types: [pdf]
+      fallback_paths:
+        - "%ProgramFiles%\\Adobe\\Acrobat DC\\Acrobat\\Acrobat.exe"
+        - "%ProgramFiles(x86)%\\Adobe\\Acrobat Reader DC\\Reader\\AcroRd32.exe"
+        - "%ProgramFiles%\\SumatraPDF\\SumatraPDF.exe"
+        - "%LOCALAPPDATA%\\SumatraPDF\\SumatraPDF.exe"
+      install: "choco install adobereader -y   (Chocolatey community package; or install any PDF reader)"
+
+# ==== LocalRun-managed: tool_paths and skipped_apps (written by the Browse and Skip buttons) ====
+tool_paths: {}
+skipped_apps: []

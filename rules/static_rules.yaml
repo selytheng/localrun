@@ -1,0 +1,270 @@
+# LocalRun static scan rules (STEP 3). Edit freely: severity, patterns, names.
+# Severities: critical / high / medium / low / info (points in scoring.yaml).
+#
+# type: feature  - fires when the scanner found that fact about the file.
+#   feature: name of the fact (list below); min: number (optional, value >= min)
+# type: text     - fires when patterns are found in these sources:
+#   script / decoded / macro / lnk / pdf_js / strings (program strings, noisy: use only very specific patterns)
+#   min_count: total matches needed (default 1); min_distinct: different patterns needed (default 1)
+#   tag: obfuscation  -> also marks the evasion check as "limited" (text checks may miss hidden code)
+#
+# Facts (features) the scanner provides:
+#   pe_unsigned, signature_invalid, pe_high_entropy, pe_packed, pe_tls_callbacks, pe_overlay, pe_dotnet,
+#   office_has_macros, office_autoexec, office_suspicious, office_iocs, office_xlm, office_vba_stomping,
+#   office_remote_template, office_external_object, office_dde,
+#   pdf_javascript, pdf_openaction, pdf_autoaction, pdf_launch, pdf_embedded_file, pdf_encrypted,
+#   lnk_runs_interpreter, lnk_long_arguments, lnk_hidden_window,
+#   script_encoded_command, archive_contains_programs, public_ips, urls
+
+rules:
+  # ------------------------------------------------------------------ programs
+  - {id: STATIC_PE_UNSIGNED, type: feature, feature: pe_unsigned, severity: low, mitre: [],
+     name: Unsigned file, reason: "The file has no digital signature."}
+  - {id: STATIC_SIGNATURE_INVALID, type: feature, feature: signature_invalid, severity: medium, mitre: [T1553.002],
+     name: Invalid digital signature, reason: "The file has a signature, but Windows does not accept it (tampered, untrusted or expired)."}
+  - {id: STATIC_HIGH_ENTROPY, type: feature, feature: pe_high_entropy, severity: low, mitre: [T1027],
+     name: High entropy, reason: "Parts of the program look compressed or encrypted."}
+  - {id: STATIC_PACKED, type: feature, feature: pe_packed, severity: low, mitre: [T1027.002],
+     name: Packed program, reason: "The program appears to be packed; its real code is hidden from static analysis."}
+  - {id: STATIC_TLS_CALLBACKS, type: feature, feature: pe_tls_callbacks, severity: info, mitre: [],
+     name: TLS callbacks, reason: "Code that runs before the entry point (sometimes used against debuggers)."}
+  - {id: STATIC_OVERLAY, type: feature, feature: pe_overlay, severity: info, mitre: [],
+     name: Extra data after the program (overlay), reason: "Data appended to the end of the file (installers, droppers)."}
+  - {id: STATIC_DOTNET, type: feature, feature: pe_dotnet, severity: info, mitre: [],
+     name: .NET program, reason: ".NET program (capa analyzes it; FLOSS shows only plain strings)."}
+
+  # ------------------------------------------------------------------ Office
+  - {id: STATIC_OFFICE_MACROS, type: feature, feature: office_has_macros, severity: low, mitre: [T1137],
+     name: Contains macros, reason: "The document contains VBA or XLM macros."}
+  - {id: STATIC_OFFICE_AUTOEXEC, type: feature, feature: office_autoexec, severity: medium, mitre: [T1204.002],
+     name: Macro runs automatically, reason: "A macro starts by itself when the document is opened or closed."}
+  - {id: STATIC_OFFICE_SUSPICIOUS, type: feature, feature: office_suspicious, severity: medium, mitre: [T1059.005],
+     name: Suspicious macro code, reason: "The macro uses functions often used by malware (run programs, write files, download)."}
+  - {id: STATIC_OFFICE_IOCS, type: feature, feature: office_iocs, severity: low, mitre: [],
+     name: Macro contains URLs / IPs / file names, reason: "The macro code contains network addresses or executable names."}
+  - {id: STATIC_OFFICE_XLM, type: feature, feature: office_xlm, severity: medium, mitre: [T1059],
+     name: Excel 4.0 (XLM) macros, reason: "Old Excel 4.0 macros, rarely used by normal workbooks today."}
+  - {id: STATIC_OFFICE_VBA_STOMPING, type: feature, feature: office_vba_stomping, severity: high, mitre: [T1564.007],
+     name: VBA stomping, reason: "The visible macro source differs from the compiled code that really runs."}
+  - {id: STATIC_OFFICE_REMOTE_TEMPLATE, type: feature, feature: office_remote_template, severity: high, mitre: [T1221],
+     name: Remote template, reason: "The document loads a template from the network when opened (template injection)."}
+  - {id: STATIC_OFFICE_EXTERNAL_OBJECT, type: feature, feature: office_external_object, severity: high, mitre: [T1221],
+     name: External OLE object, reason: "The document loads an object from the network when opened."}
+  - {id: STATIC_OFFICE_DDE, type: feature, feature: office_dde, severity: medium, mitre: [T1559.002],
+     name: DDE field, reason: "The document uses DDE, which can start programs."}
+
+  # ------------------------------------------------------------------ PDF
+  - {id: STATIC_PDF_JAVASCRIPT, type: feature, feature: pdf_javascript, severity: medium, mitre: [T1059.007],
+     name: PDF contains JavaScript, reason: "The PDF contains JavaScript."}
+  - {id: STATIC_PDF_OPENACTION, type: feature, feature: pdf_openaction, severity: low, mitre: [],
+     name: PDF runs an action when opened, reason: "The PDF has an /OpenAction."}
+  - {id: STATIC_PDF_AUTOACTION, type: feature, feature: pdf_autoaction, severity: low, mitre: [],
+     name: PDF automatic actions, reason: "The PDF has /AA automatic actions."}
+  - {id: STATIC_PDF_LAUNCH, type: feature, feature: pdf_launch, severity: high, mitre: [T1204.002],
+     name: PDF can start a program, reason: "The PDF has a /Launch action."}
+  - {id: STATIC_PDF_EMBEDDED, type: feature, feature: pdf_embedded_file, severity: low, mitre: [T1027.009],
+     name: PDF has embedded files, reason: "The PDF carries other files inside it."}
+  - {id: STATIC_PDF_ENCRYPTED, type: feature, feature: pdf_encrypted, severity: low, mitre: [T1027],
+     name: Encrypted PDF, reason: "Parts of the PDF are encrypted, so they cannot be inspected."}
+
+  # ------------------------------------------------------------------ shortcuts
+  - {id: STATIC_LNK_INTERPRETER, type: feature, feature: lnk_runs_interpreter, severity: medium, mitre: [T1204.002, T1059],
+     name: Shortcut runs a script interpreter, reason: "The shortcut starts cmd, PowerShell, mshta, wscript or a similar program."}
+  - {id: STATIC_LNK_LONG_ARGS, type: feature, feature: lnk_long_arguments, severity: medium, mitre: [T1027],
+     name: Very long shortcut arguments, reason: "The arguments are long enough to hide commands from the Properties window."}
+  - {id: STATIC_LNK_HIDDEN, type: feature, feature: lnk_hidden_window, severity: low, mitre: [T1564.003],
+     name: Shortcut starts minimized, reason: "The target starts minimized (hidden from the user)."}
+
+  # ------------------------------------------------------------------ scripts / commands
+  - {id: STATIC_ENCODED_COMMAND, type: feature, feature: script_encoded_command, severity: medium, mitre: [T1027, T1059.001],
+     name: Encoded command, reason: "The file contains a base64-encoded command (e.g. PowerShell -EncodedCommand)."}
+
+  - id: STATIC_DOWNLOAD_COMMAND
+    type: text
+    name: Downloads from the internet
+    severity: medium
+    mitre: [T1105]
+    reason: "The code downloads files or code from the network."
+    sources: [script, decoded, macro, lnk, pdf_js]
+    patterns:
+      - Invoke-WebRequest
+      - Invoke-RestMethod
+      - {regex: "\\b(?:iwr|irm|wget|curl)(?:\\.exe)?\\s+[\"'\\-]?\\s*(?:https?://|-Uri|-OutFile|\\$)"}
+      - DownloadString
+      - DownloadFile
+      - DownloadData
+      - Net.WebClient
+      - Start-BitsTransfer
+      - {regex: "bitsadmin(?:\\.exe)?\\s+/transfer"}
+      - {regex: "certutil(?:\\.exe)?\\s+.*-urlcache"}
+      - MSXML2.XMLHTTP
+      - MSXML2.ServerXMLHTTP
+      - Microsoft.XMLHTTP
+      - WinHttp.WinHttpRequest
+      - URLDownloadToFile
+      - {regex: "mshta(?:\\.exe)?\\s+[\"']?https?://"}
+      - System.Net.Http.HttpClient
+
+  - id: STATIC_RUNS_DOWNLOADED_CODE
+    type: text
+    name: Runs code from a string
+    severity: medium
+    mitre: [T1059.001]
+    reason: "The code executes text as code (Invoke-Expression / IEX / eval)."
+    sources: [script, decoded, macro, lnk]
+    patterns:
+      - Invoke-Expression
+      - {regex: "\\biex\\b\\s*[\\(\\$\"']"}
+      - {regex: "\\|\\s*iex\\b"}
+      - {regex: "\\beval\\s*\\("}
+
+  - id: STATIC_PS_HIDDEN_FLAGS
+    type: text
+    name: PowerShell started hidden / without restrictions
+    severity: low
+    mitre: [T1564.003]
+    reason: "PowerShell is started with a hidden window, no profile or bypassed execution policy."
+    sources: [script, decoded, macro, lnk]
+    min_distinct: 2
+    patterns:
+      - {regex: "-w(?:indowstyle)?\\s+h(?:idden)?\\b"}
+      - {regex: "-nop(?:rofile)?\\b"}
+      - {regex: "-noni(?:nteractive)?\\b"}
+      - {regex: "-(?:ep|exec|executionpolicy)\\s+bypass"}
+
+  - id: STATIC_AMSI_BYPASS
+    type: text
+    name: Disables AMSI (antivirus scanning of scripts)
+    severity: high
+    mitre: [T1562.001]
+    reason: "The code contains a known AMSI bypass."
+    sources: [script, decoded, macro, lnk, strings]
+    patterns: [AmsiUtils, amsiInitFailed, AmsiScanBuffer, amsiContext]
+
+  - id: STATIC_DEFENDER_TAMPERING
+    type: text
+    name: Turns off Microsoft Defender
+    severity: high
+    mitre: [T1562.001]
+    reason: "The code changes Defender settings or adds exclusions."
+    sources: [script, decoded, macro, lnk, strings]
+    patterns:
+      - {regex: "Set-MpPreference\\s+.*-Disable"}
+      - Add-MpPreference
+      - DisableRealtimeMonitoring
+      - DisableAntiSpyware
+      - {regex: "Windows Defender\\\\Exclusions"}
+
+  - id: STATIC_PERSISTENCE_COMMANDS
+    type: text
+    name: Sets up persistence
+    severity: medium
+    mitre: [T1547.001, T1053.005, T1543.003]
+    reason: "The code adds a Run key, scheduled task, service or Startup item."
+    sources: [script, decoded, macro, lnk]
+    patterns:
+      - {regex: "CurrentVersion\\\\Run(?:Once)?\\b"}
+      - {regex: "schtasks(?:\\.exe)?\\s+/create"}
+      - Register-ScheduledTask
+      - New-ScheduledTask
+      - {regex: "\\bsc(?:\\.exe)?\\s+create\\b"}
+      - New-Service
+      - {regex: "Start Menu\\\\Programs\\\\Startup"}
+
+  - id: STATIC_SHADOW_COPY_DELETION
+    type: text
+    name: Deletes backups / shadow copies (ransomware behavior)
+    severity: critical
+    mitre: [T1490]
+    reason: "The code deletes shadow copies or disables recovery, typical of ransomware."
+    sources: [script, decoded, macro, lnk, strings]
+    patterns:
+      - {regex: "vssadmin(?:\\.exe)?\\s+delete\\s+shadows"}
+      - {regex: "wmic(?:\\.exe)?\\s+shadowcopy\\s+delete"}
+      - {regex: "wbadmin(?:\\.exe)?\\s+delete\\s+(?:catalog|systemstatebackup)"}
+      - {regex: "bcdedit(?:\\.exe)?\\s+/set\\s+\\S*\\s*recoveryenabled\\s+no"}
+      - {regex: "Win32_ShadowCopy.*Delete"}
+
+  - id: STATIC_CREDENTIAL_THEFT
+    type: text
+    name: Credential theft tools / LSASS dump
+    severity: critical
+    mitre: [T1003.001]
+    reason: "The code references credential dumping (Mimikatz, LSASS memory dump)."
+    sources: [script, decoded, macro, lnk, strings]
+    patterns:
+      - "sekurlsa::"
+      - mimikatz
+      - {regex: "comsvcs(?:\\.dll)?[,\\s]+#?(?:24|MiniDump)"}
+      - {regex: "procdump(?:64)?(?:\\.exe)?\\s+.*lsass"}
+
+  # ------------------------------------------------------------------ obfuscation
+  - id: STATIC_OBF_CHARCODES
+    type: text
+    tag: obfuscation
+    name: Builds text from character codes
+    severity: low
+    mitre: [T1027]
+    reason: "Many character-code conversions hide the real text."
+    sources: [script, decoded, macro, pdf_js]
+    min_count: 10
+    patterns:
+      - {regex: "\\[char\\]\\s*\\(?\\s*\\d+"}
+      - {regex: "\\bchrw?\\s*\\(\\s*\\d+"}
+      - {regex: "fromCharCode"}
+
+  - id: STATIC_OBF_CARET
+    type: text
+    tag: obfuscation
+    name: Batch caret obfuscation
+    severity: low
+    mitre: [T1027]
+    reason: "Carets (^) inserted inside commands to break up keywords."
+    sources: [script, decoded, lnk]
+    min_count: 10
+    patterns:
+      - {regex: "[A-Za-z]\\^[A-Za-z]"}
+
+  - id: STATIC_OBF_BACKTICK
+    type: text
+    tag: obfuscation
+    name: PowerShell backtick obfuscation
+    severity: low
+    mitre: [T1027]
+    reason: "Backticks (`) inserted inside words to break up keywords."
+    sources: [script, decoded, lnk]
+    min_count: 5
+    patterns:
+      - {regex: "[A-Za-z]`[A-Za-z]"}
+
+  - id: STATIC_OBF_CONCAT
+    type: text
+    tag: obfuscation
+    name: Heavy string splitting
+    severity: low
+    mitre: [T1027]
+    reason: "Many small strings joined together to hide words."
+    sources: [script, decoded, macro, pdf_js]
+    min_count: 20
+    patterns:
+      - {regex: "[\"']\\s*[+&]\\s*[\"']"}
+
+  - id: STATIC_OBF_LONG_BLOB
+    type: text
+    tag: obfuscation
+    name: Long encoded blob
+    severity: low
+    mitre: [T1027]
+    reason: "A very long base64/hex blob is embedded in the code."
+    sources: [script, macro, pdf_js]
+    patterns:
+      - {regex: "[A-Za-z0-9+/]{400,}={0,2}"}
+      - {regex: "(?:[0-9A-Fa-f]{2}){300,}"}
+
+  # ------------------------------------------------------------------ packages / IOCs
+  - {id: STATIC_ARCHIVE_PROGRAMS, type: feature, feature: archive_contains_programs, severity: info, mitre: [],
+     name: Package contains programs or scripts, reason: "The installer package carries programs or scripts."}
+  - {id: STATIC_PUBLIC_IPS, type: feature, feature: public_ips, severity: info, mitre: [],
+     name: Contains public IP addresses, reason: "Public IP addresses were found in the file."}
+  - {id: STATIC_URLS, type: feature, feature: urls, severity: info, mitre: [],
+     name: Contains URLs, reason: "URLs were found in the file."}

@@ -1,0 +1,34 @@
+# LocalRun scoring. Edit freely; LocalRun reads this file at every scan.
+#
+# Every detection has exactly one severity. Score = total points of all
+# detections (each rule counted once), maximum 100. Only "Sample" events add
+# points; "Background" and "Possibly linked" never do.
+
+severities:
+  critical: {label: Critical, points: 60, color: "#7f0000"}   # dark red
+  high:     {label: High,     points: 30, color: "#d32f2f"}   # red
+  medium:   {label: Medium,   points: 15, color: "#ef6c00"}   # orange
+  low:      {label: Low,      points: 5,  color: "#f9a825"}   # yellow
+  info:     {label: Info,     points: 0,  color: "#9e9e9e"}   # gray
+
+max_score: 100
+
+# Verdict: 0-14 No threats found, 15-59 Suspicious, 60-100 Malicious.
+verdicts:
+  suspicious_from: 15
+  malicious_from: 60
+
+# capa matches: Info by default. Change single rules below, by exact capa rule
+# name, for example:
+#   "inject thread": high
+#   "encrypt data using AES": medium
+capa:
+  default_severity: info
+  overrides: {}
+
+# YARA matches (YARA-Forge rule set): Medium by default. Change single rules
+# below, by exact YARA rule name, for example:
+#   SUSP_Example_Rule: low
+yara:
+  default_severity: medium
+  overrides: {}

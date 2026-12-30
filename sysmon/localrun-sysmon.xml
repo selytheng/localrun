@@ -1,0 +1,198 @@
+<!--
+  LocalRun Sysmon configuration (verbose, made for a malware analysis VM).
+
+  Install:  Sysmon64.exe -accepteula -i localrun-sysmon.xml
+  Update:   Sysmon64.exe -c localrun-sysmon.xml
+
+  Rules followed (from the LocalRun spec):
+  - Events logged: 1, 3, 5, 7, 8, 10, 11, 12-14, 15, 17-18, 19-21, 22, 23, 25, 26.
+  - Never exclude by file location for file events (Temp, AppData, ProgramData,
+    Downloads and Startup are always recorded).
+  - Event 7 only: Microsoft-signed DLLs in System32/SysWOW64 may be excluded.
+  - Nothing is excluded from events 1, 8 and 25.
+  - Other noise is excluded only by the full path of a known Windows process.
+    Script hosts, rundll32, msiexec, svchost and WmiPrvSE are never excluded.
+  - LocalRun's own tools are NOT excluded here; they are filtered later by the
+    ProcessGuid LocalRun recorded when it started them.
+  Every exclusion is listed with its reason in README.md ("Sysmon exclusions").
+
+  Comments are not kept by Sysmon once loaded.
+-->
+<Sysmon schemaversion="4.90">
+  <HashAlgorithms>md5,sha1,sha256,imphash</HashAlgorithms>
+  <!-- No certificate revocation lookups and no reverse DNS: the VM is offline
+       and these lookups would create network traffic of their own. -->
+  <CheckRevocation>False</CheckRevocation>
+  <DnsLookup>False</DnsLookup>
+  <!-- Deleted files are copied here (C:\LocalRunArchive) for event 23. -->
+  <ArchiveDirectory>LocalRunArchive</ArchiveDirectory>
+
+  <EventFiltering>
+
+    <!-- Event 1: process creation. Log everything. -->
+    <RuleGroup name="" groupRelation="or">
+      <ProcessCreate onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Event 2: file creation time changed. Not used. -->
+    <RuleGroup name="" groupRelation="or">
+      <FileCreateTime onmatch="include" />
+    </RuleGroup>
+
+    <!-- Event 3: network connection. Log everything. -->
+    <RuleGroup name="" groupRelation="or">
+      <NetworkConnect onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Event 5: process terminated. Log everything. -->
+    <RuleGroup name="" groupRelation="or">
+      <ProcessTerminate onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Event 6: driver loaded. Not used. -->
+    <RuleGroup name="" groupRelation="or">
+      <DriverLoad onmatch="include" />
+    </RuleGroup>
+
+    <!-- Event 7: image (DLL) loaded. Exclude only Microsoft-signed, valid DLLs
+         loaded from System32 / SysWOW64. -->
+    <RuleGroup name="" groupRelation="or">
+      <ImageLoad onmatch="exclude">
+        <Rule groupRelation="and">
+          <ImageLoaded condition="begin with">C:\Windows\System32\</ImageLoaded>
+          <Signature condition="is">Microsoft Windows</Signature>
+          <SignatureStatus condition="is">Valid</SignatureStatus>
+        </Rule>
+        <Rule groupRelation="and">
+          <ImageLoaded condition="begin with">C:\Windows\System32\</ImageLoaded>
+          <Signature condition="is">Microsoft Corporation</Signature>
+          <SignatureStatus condition="is">Valid</SignatureStatus>
+        </Rule>
+        <Rule groupRelation="and">
+          <ImageLoaded condition="begin with">C:\Windows\System32\</ImageLoaded>
+          <Signature condition="is">Microsoft Windows Publisher</Signature>
+          <SignatureStatus condition="is">Valid</SignatureStatus>
+        </Rule>
+        <Rule groupRelation="and">
+          <ImageLoaded condition="begin with">C:\Windows\SysWOW64\</ImageLoaded>
+          <Signature condition="is">Microsoft Windows</Signature>
+          <SignatureStatus condition="is">Valid</SignatureStatus>
+        </Rule>
+        <Rule groupRelation="and">
+          <ImageLoaded condition="begin with">C:\Windows\SysWOW64\</ImageLoaded>
+          <Signature condition="is">Microsoft Corporation</Signature>
+          <SignatureStatus condition="is">Valid</SignatureStatus>
+        </Rule>
+        <Rule groupRelation="and">
+          <ImageLoaded condition="begin with">C:\Windows\SysWOW64\</ImageLoaded>
+          <Signature condition="is">Microsoft Windows Publisher</Signature>
+          <SignatureStatus condition="is">Valid</SignatureStatus>
+        </Rule>
+      </ImageLoad>
+    </RuleGroup>
+
+    <!-- Event 8: CreateRemoteThread. Log everything. -->
+    <RuleGroup name="" groupRelation="or">
+      <CreateRemoteThread onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Event 9: raw disk access. Not used. -->
+    <RuleGroup name="" groupRelation="or">
+      <RawAccessRead onmatch="include" />
+    </RuleGroup>
+
+    <!-- Event 10: process access. Exclude only core Windows processes as the
+         SOURCE (their access to other processes is constant noise). Access TO
+         any process, including lsass.exe, is always logged. -->
+    <RuleGroup name="" groupRelation="or">
+      <ProcessAccess onmatch="exclude">
+        <SourceImage condition="is">C:\Windows\System32\csrss.exe</SourceImage>
+        <SourceImage condition="is">C:\Windows\System32\wininit.exe</SourceImage>
+        <SourceImage condition="is">C:\Windows\System32\smss.exe</SourceImage>
+        <SourceImage condition="is">C:\Windows\System32\lsass.exe</SourceImage>
+        <SourceImage condition="is">C:\Windows\System32\services.exe</SourceImage>
+      </ProcessAccess>
+    </RuleGroup>
+
+    <!-- Event 11: file created. Exclude only Windows Search / telemetry
+         processes by full path. No location-based exclusions. -->
+    <RuleGroup name="" groupRelation="or">
+      <FileCreate onmatch="exclude">
+        <Image condition="is">C:\Windows\System32\SearchIndexer.exe</Image>
+        <Image condition="is">C:\Windows\System32\SearchProtocolHost.exe</Image>
+        <Image condition="is">C:\Windows\System32\SearchFilterHost.exe</Image>
+        <Image condition="is">C:\Windows\System32\CompatTelRunner.exe</Image>
+      </FileCreate>
+    </RuleGroup>
+
+    <!-- Events 12, 13, 14: registry. Same process exclusions as event 11. -->
+    <RuleGroup name="" groupRelation="or">
+      <RegistryEvent onmatch="exclude">
+        <Image condition="is">C:\Windows\System32\SearchIndexer.exe</Image>
+        <Image condition="is">C:\Windows\System32\SearchProtocolHost.exe</Image>
+        <Image condition="is">C:\Windows\System32\SearchFilterHost.exe</Image>
+        <Image condition="is">C:\Windows\System32\CompatTelRunner.exe</Image>
+      </RegistryEvent>
+    </RuleGroup>
+
+    <!-- Event 15: alternate data stream created. Log everything. -->
+    <RuleGroup name="" groupRelation="or">
+      <FileCreateStreamHash onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Events 17, 18: named pipes. One marker exclusion: LocalRun looks for
+         this value in "sysmon -c" output to confirm this config is loaded.
+         No real program uses this pipe name. -->
+    <RuleGroup name="" groupRelation="or">
+      <PipeEvent onmatch="exclude">
+        <PipeName condition="is">\LocalRun-Config-Marker-v1</PipeName>
+      </PipeEvent>
+    </RuleGroup>
+
+    <!-- Events 19, 20, 21: WMI subscriptions. Log everything. -->
+    <RuleGroup name="" groupRelation="or">
+      <WmiEvent onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Event 22: DNS query. Log everything. -->
+    <RuleGroup name="" groupRelation="or">
+      <DnsQuery onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Event 23: file deleted, with a copy kept in the archive folder.
+         Same process exclusions as event 11. -->
+    <RuleGroup name="" groupRelation="or">
+      <FileDelete onmatch="exclude">
+        <Image condition="is">C:\Windows\System32\SearchIndexer.exe</Image>
+        <Image condition="is">C:\Windows\System32\SearchProtocolHost.exe</Image>
+        <Image condition="is">C:\Windows\System32\SearchFilterHost.exe</Image>
+        <Image condition="is">C:\Windows\System32\CompatTelRunner.exe</Image>
+      </FileDelete>
+    </RuleGroup>
+
+    <!-- Event 24: clipboard. Not used. -->
+    <RuleGroup name="" groupRelation="or">
+      <ClipboardChange onmatch="include" />
+    </RuleGroup>
+
+    <!-- Event 25: process tampering (hollowing, herpaderping). Log everything. -->
+    <RuleGroup name="" groupRelation="or">
+      <ProcessTampering onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Event 26: file delete detected (no archive copy). Same process
+         exclusions as event 11. -->
+    <RuleGroup name="" groupRelation="or">
+      <FileDeleteDetected onmatch="exclude">
+        <Image condition="is">C:\Windows\System32\SearchIndexer.exe</Image>
+        <Image condition="is">C:\Windows\System32\SearchProtocolHost.exe</Image>
+        <Image condition="is">C:\Windows\System32\SearchFilterHost.exe</Image>
+        <Image condition="is">C:\Windows\System32\CompatTelRunner.exe</Image>
+      </FileDeleteDetected>
+    </RuleGroup>
+
+    <!-- Events 27-29 (file block / executable detected) are not configured on
+         purpose: blocking would change the sample's behavior. -->
+
+  </EventFiltering>
+</Sysmon>

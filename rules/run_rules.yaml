@@ -1,0 +1,366 @@
+# LocalRun run detections (phase 3). Edit freely; LocalRun reads this file after every run.
+#
+# Each rule:
+#   id:        unique; a rule is counted only once in the score
+#   name:      shown in the Detections tab and the report
+#   severity:  critical / high / medium / low / info  (points in rules\scoring.yaml)
+#   mitre:     ATT&CK technique IDs
+#   source:    sysmon / procmon / scriptblock / fakenet   (or builtin: <name>, see the end of this file)
+#   events:    Sysmon event IDs (source sysmon only)
+#   where:     every field must match its regular expression (Python syntax, case-insensitive)
+#   where_any: a list of "where" blocks; at least one must match
+#   not:       none of these may match
+#   min_count: the rule fires only when at least this many records match (default 1)
+#
+# Only Sample events (including "Linked via" and "Injected by sample") add points.
+# "Possibly linked" and "Background" never do; Background events are not checked at all.
+# Fields: the Sysmon event fields (Image, CommandLine, ParentImage, TargetFilename, TargetObject,
+# Details, DestinationIp, DestinationPort, QueryName, GrantedAccess, TargetImage, PipeName ...),
+# procmon: Operation, Action, Path, Detail; scriptblock: ScriptBlockText, Path; fakenet: Domain, Url.
+# Regular expressions in single quotes: write one backslash as \\ (a regex escape).
+
+rules:
+  # ------------------------------------------------------------------ persistence
+  - id: run_persistence_run_key
+    name: Adds a Run / RunOnce registry value (starts at logon)
+    severity: medium
+    mitre: [T1547.001]
+    source: sysmon
+    events: [13]
+    where: {TargetObject: '\\Microsoft\\Windows\\CurrentVersion\\(Run|RunOnce|RunOnceEx|RunServices|RunServicesOnce|Policies\\Explorer\\Run)\\'}
+
+  - id: run_persistence_winlogon
+    name: Changes Winlogon Shell / Userinit / Notify
+    severity: high
+    mitre: [T1547.004]
+    source: sysmon
+    events: [13]
+    where: {TargetObject: '\\Windows NT\\CurrentVersion\\Winlogon\\(Shell|Userinit|Notify|Taskman)'}
+
+  - id: run_persistence_startup_folder
+    name: Writes a file to a Startup folder
+    severity: medium
+    mitre: [T1547.001]
+    source: sysmon
+    events: [11]
+    where: {TargetFilename: '\\Start Menu\\Programs\\Startup\\'}
+
+  - id: run_persistence_service
+    name: Creates or changes a Windows service
+    severity: high
+    mitre: [T1543.003]
+    source: sysmon
+    events: [1, 13]
+    where_any:
+      - {_event: '^13$', TargetObject: '\\Services\\[^\\]+\\(ImagePath|ServiceDll)$'}
+      - {_event: '^1$', Image: '\\sc\.exe$', CommandLine: '\s(create|config)\s'}
+      - {_event: '^1$', CommandLine: 'New-Service\s'}
+
+  - id: run_persistence_scheduled_task
+    name: Creates a scheduled task
+    severity: medium
+    mitre: [T1053.005]
+    source: sysmon
+    events: [1, 11]
+    where_any:
+      - {_event: '^1$', Image: '\\schtasks\.exe$', CommandLine: '/create'}
+      - {_event: '^1$', CommandLine: 'Register-ScheduledTask|New-ScheduledTaskAction'}
+      - {_event: '^11$', TargetFilename: '\\Windows\\System32\\Tasks\\'}
+
+  - id: run_persistence_wmi
+    name: Creates a WMI event subscription
+    severity: high
+    mitre: [T1546.003]
+    source: sysmon
+    events: [19, 20, 21]
+    where: {Operation: 'Created'}
+
+  - id: run_persistence_ifeo
+    name: Sets an Image File Execution Options debugger / silent process exit monitor
+    severity: high
+    mitre: [T1546.012]
+    source: sysmon
+    events: [13]
+    where: {TargetObject: '\\(Image File Execution Options\\[^\\]+\\(Debugger|GlobalFlag)|SilentProcessExit\\[^\\]+\\MonitorProcess)$'}
+
+  - id: run_persistence_com_hijack
+    name: Registers a COM server in the user's classes (COM hijacking)
+    severity: medium
+    mitre: [T1546.015]
+    source: sysmon
+    events: [13]
+    where: {TargetObject: '^HKU\\[^\\]+\\Software\\Classes\\CLSID\\[^\\]+\\(InprocServer32|LocalServer32)\\'}
+
+  # ------------------------------------------------------- privilege / defense evasion
+  - id: run_uac_bypass_registry
+    name: UAC bypass through a shell open command key
+    severity: high
+    mitre: [T1548.002]
+    source: sysmon
+    events: [12, 13]
+    where: {TargetObject: '\\(ms-settings|mscfile|exefile|Folder|Launcher\.SystemSettings)\\shell\\open\\command'}
+
+  - id: run_disable_defender
+    name: Turns off or weakens Microsoft Defender
+    severity: high
+    mitre: [T1562.001]
+    source: sysmon
+    events: [1, 13]
+    where_any:
+      - {_event: '^1$', CommandLine: 'Set-MpPreference.*-Disable|Add-MpPreference.*-Exclusion|sc(\.exe)?\s+(stop|config|delete)\s+WinDefend|taskkill.*MsMpEng'}
+      - {_event: '^13$', TargetObject: '\\Windows Defender\\.*(DisableAntiSpyware|DisableRealtimeMonitoring|DisableBehaviorMonitoring|Exclusions\\)'}
+
+  - id: run_disable_firewall
+    name: Turns off the Windows firewall
+    severity: high
+    mitre: [T1562.004]
+    source: sysmon
+    events: [1]
+    where: {CommandLine: 'netsh.*(advfirewall.*state\s+off|firewall.*(opmode\s+(mode=)?disable|set\s+.*disable))|Set-NetFirewallProfile.*-Enabled\s+(False|0)'}
+
+  - id: run_clear_logs
+    name: Clears Windows event logs
+    severity: high
+    mitre: [T1070.001]
+    source: sysmon
+    events: [1]
+    where: {CommandLine: 'wevtutil(\.exe)?["\s]+(cl|clear-log)\s|Clear-EventLog|Remove-EventLog|Limit-EventLog'}
+
+  - id: run_self_delete
+    name: Deletes itself after running (delay then del)
+    severity: medium
+    mitre: [T1070.004]
+    source: sysmon
+    events: [1]
+    where: {CommandLine: '(ping|timeout|choice).*(&|&&)\s*(del|erase|rd|rmdir)\s'}
+
+  - id: run_process_tampering
+    name: Process tampering (hollowing / herpaderping) reported by Sysmon
+    severity: high
+    mitre: [T1055.012]
+    source: sysmon
+    events: [25]
+
+  - id: run_hosts_file
+    name: Changes the hosts file
+    severity: high
+    mitre: [T1565.001]
+    source: sysmon
+    events: [2, 11]
+    where: {TargetFilename: '\\drivers\\etc\\hosts$'}
+
+  # ------------------------------------------------------------------ impact
+  - id: run_inhibit_recovery
+    name: Deletes shadow copies or turns off recovery (ransomware behavior)
+    severity: critical
+    mitre: [T1490]
+    source: sysmon
+    events: [1]
+    where: {CommandLine: 'vssadmin.*delete\s+shadows|shadowcopy.*delete|Win32_ShadowCopy.*Delete|wbadmin.*delete\s+(catalog|systemstatebackup|backup)|bcdedit.*(recoveryenabled\s+no|bootstatuspolicy\s+ignoreallfailures)'}
+
+  - id: run_mass_rename
+    name: Renames many files (ransomware behavior)
+    severity: critical
+    mitre: [T1486]
+    source: procmon
+    where: {Action: '^rename$'}
+    not: {Path: '\\AppData\\Local\\Temp\\|\\Windows\\Prefetch\\'}
+    min_count: 30
+
+  - id: run_ransom_note
+    name: Writes several files named like ransom notes
+    severity: high
+    mitre: [T1486]
+    source: sysmon
+    events: [11]
+    where: {TargetFilename: '\\[^\\]*(readme|decrypt|recover|restore|how[_ -]?to|ransom)[^\\]*\.(txt|html?|hta)$'}
+    min_count: 3
+
+  # ------------------------------------------------------------- credentials
+  - id: run_lsass_access
+    name: Reads the memory of lsass.exe (credential dumping)
+    severity: critical
+    mitre: [T1003.001]
+    source: sysmon
+    events: [10]
+    where: {TargetImage: '\\lsass\.exe$', GrantedAccess: '^0x(10|1010|1410|1438|143a|1fffff|1f3fff|1f0fff|40|1418|1f1fff)$'}
+
+  - id: run_credential_tools
+    name: Runs credential dumping commands
+    severity: critical
+    mitre: [T1003]
+    source: sysmon
+    events: [1]
+    where: {CommandLine: 'sekurlsa::|lsadump::|procdump.*lsass|comsvcs(\.dll)?.*MiniDump|reg(\.exe)?\s+save\s+hklm\\(sam|security|system)|ntdsutil.*ifm'}
+
+  - id: run_browser_credentials
+    name: Reads browser passwords, cookies or other credential files
+    severity: critical
+    mitre: [T1555.003]
+    source: procmon
+    where: {Action: '^credential read$'}
+    not: {Process: '^(chrome|msedge|firefox|brave|opera|thunderbird)\.exe$'}
+
+  # Injection (event 8 remote thread, event 10 write access) is the built-in check injected_process
+  # at the end of this file, so it is counted once.
+
+  # ---------------------------------------------------------------- execution
+  - id: run_encoded_powershell
+    name: Runs encoded PowerShell
+    severity: medium
+    mitre: [T1059.001, T1027]
+    source: sysmon
+    events: [1]
+    where: {CommandLine: '\s-(e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\s+[A-Za-z0-9+/=]{16,}'}
+
+  - id: run_download_cradle
+    name: Downloads with PowerShell or a Windows tool
+    severity: high
+    mitre: [T1105]
+    source: sysmon
+    events: [1]
+    where: {CommandLine: 'DownloadString|DownloadFile|DownloadData|Invoke-WebRequest|\biwr\s|Invoke-RestMethod|\birm\s|Net\.WebClient|Start-BitsTransfer|certutil.*(-urlcache|-verifyctl)|bitsadmin.*/transfer|curl(\.exe)?\s.*https?://'}
+
+  - id: run_lolbin_proxy
+    name: Runs code through a Windows system binary (mshta, regsvr32, rundll32, wmic, msiexec)
+    severity: medium
+    mitre: [T1218]
+    source: sysmon
+    events: [1]
+    where_any:
+      - {Image: '\\mshta\.exe$', CommandLine: 'https?://|javascript:|vbscript:'}
+      - {Image: '\\regsvr32\.exe$', CommandLine: '/i:|scrobj'}
+      - {Image: '\\rundll32\.exe$', CommandLine: 'javascript:|mshtml|url\.dll.*OpenURL|advpack.*RegisterOCX'}
+      - {Image: '\\wmic\.exe$', CommandLine: 'process\s+call\s+create|/format:'}
+      - {Image: '\\msiexec\.exe$', CommandLine: '(/i|/q|-i).*https?://'}
+
+  - id: run_office_child
+    name: An Office program starts a shell or script host (macro execution)
+    severity: high
+    mitre: [T1204.002, T1059]
+    source: sysmon
+    events: [1]
+    where:
+      ParentImage: '\\(winword|excel|powerpnt|outlook|msaccess|mspub|onenote)\.exe$'
+      Image: '\\(cmd|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|certutil|bitsadmin|msiexec|schtasks|wmic)\.exe$'
+
+  - id: run_pdf_reader_child
+    name: The PDF reader starts another program
+    severity: high
+    mitre: [T1204.002]
+    source: sysmon
+    events: [1]
+    where:
+      ParentImage: '\\(AcroRd32|Acrobat|SumatraPDF|FoxitPDFReader|FoxitReader)\.exe$'
+      Image: '\\(cmd|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32)\.exe$'
+
+  - id: run_script_host_child
+    name: A script host starts a shell
+    severity: medium
+    mitre: [T1059.005, T1059.007]
+    source: sysmon
+    events: [1]
+    where:
+      ParentImage: '\\(wscript|cscript|mshta)\.exe$'
+      Image: '\\(cmd|powershell|pwsh)\.exe$'
+
+  - id: run_dropped_executable
+    name: Writes an executable or script file
+    severity: medium
+    mitre: [T1105]
+    source: sysmon
+    events: [11]
+    where: {TargetFilename: '\.(exe|dll|scr|sys|com|cpl|ocx|ps1|vbs|vbe|js|jse|wsf|hta|bat|cmd|jar|msi|lnk)$'}
+
+  - id: run_discovery
+    name: Runs system discovery commands
+    severity: low
+    mitre: [T1082, T1033, T1016]
+    source: sysmon
+    events: [1]
+    where: {Image: '\\(whoami|systeminfo|ipconfig|net|net1|nltest|tasklist|quser|netstat|arp|route|hostname|wmic)\.exe$'}
+
+  - id: run_raw_disk
+    name: Reads the disk directly (raw access)
+    severity: high
+    mitre: [T1006]
+    source: sysmon
+    events: [9]
+
+  - id: run_ads
+    name: Creates an alternate data stream
+    severity: low
+    mitre: [T1564.004]
+    source: sysmon
+    events: [15]
+    not: {TargetFilename: ':Zone\.Identifier$'}
+
+  - id: run_attack_pipe
+    name: Uses a named pipe known from attack tools (e.g. Cobalt Strike)
+    severity: high
+    mitre: [T1559]
+    source: sysmon
+    events: [17, 18]
+    where: {PipeName: '\\(msagent_|postex_|status_|MSSE-\d+-server|postex_ssh_|win_svc|ntsvcs|scerpc|mojo\.5688\.8052)'}
+
+  # ------------------------------------------------------------------ network
+  - id: run_network_connection
+    name: Makes network connections
+    severity: info
+    mitre: [T1071]
+    source: sysmon
+    events: [3]
+
+  - id: run_dns_query
+    name: Resolves domain names
+    severity: info
+    mitre: [T1071.004]
+    source: sysmon
+    events: [22]
+
+  - id: run_unusual_port
+    name: Connects to an uncommon port
+    severity: low
+    mitre: [T1571]
+    source: sysmon
+    events: [3]
+    where: {Initiated: 'true'}
+    not: {DestinationPort: '^(53|80|443|8080|8443)$'}
+
+  # ------------------------------------------------------------- script blocks
+  - id: run_ps_amsi_bypass
+    name: PowerShell script tampers with AMSI
+    severity: high
+    mitre: [T1562.001]
+    source: scriptblock
+    where: {ScriptBlockText: 'AmsiUtils|amsiInitFailed|AmsiScanBuffer|amsiContext'}
+
+  - id: run_ps_credential_theft
+    name: PowerShell script uses credential theft code
+    severity: critical
+    mitre: [T1003]
+    source: scriptblock
+    where: {ScriptBlockText: 'Invoke-Mimikatz|sekurlsa::|Get-GPPPassword|Invoke-Kerberoast|lsadump::'}
+
+  - id: run_ps_download
+    name: PowerShell script downloads and runs code
+    severity: high
+    mitre: [T1105, T1059.001]
+    source: scriptblock
+    where: {ScriptBlockText: '(DownloadString|DownloadData|Invoke-WebRequest|Net\.WebClient|Invoke-RestMethod).*|(IEX|Invoke-Expression)\s*\('}
+
+  - id: run_ps_obfuscation
+    name: PowerShell script decodes or builds hidden code
+    severity: medium
+    mitre: [T1027]
+    source: scriptblock
+    where: {ScriptBlockText: 'FromBase64String|-join\s*\[char|\[char\]\s*\d+\s*\+|-bxor|IO\.Compression\.(GzipStream|DeflateStream)'}
+
+# Built-in checks: the logic is in LocalRun, the name / severity / MITRE are yours to change.
+builtin:
+  dropped_and_executed: {name: Runs a file it wrote itself, severity: high, mitre: [T1204.002]}
+  injected_process: {name: Injects into another process (remote thread or write access), severity: high, mitre: [T1055]}
+  memory_modified: {name: PE-sieve / HollowsHunter found modified or injected code in a sample process, severity: high, mitre: [T1055]}
+  memory_modified_background: {name: HollowsHunter found modified code in a Background process (no points), severity: info, mitre: [T1055]}
+  autorun_added: {name: New autostart entry after the run (Autorunsc), severity: medium, mitre: [T1547]}
+  possibly_linked: {name: Process possibly linked to the sample (started by WmiPrvSE / dllhost), severity: info, mitre: []}

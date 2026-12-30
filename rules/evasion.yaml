@@ -1,0 +1,177 @@
+# LocalRun evasion indicators (STEP 3B). Edit freely.
+#
+# strength:
+#   strong = the sample very likely checks for a VM / sandbox / analysis tool.
+#            "Run now" then needs the checkbox "This file may hide its behavior in a VM".
+#   weak   = also common in normal programs. Shown as a warning only.
+#
+# Each indicator is also a detection. Its severity comes from severity_by_strength
+# unless the indicator sets "severity:" itself.
+#
+# Where text indicators look (sources):
+#   strings   = FLOSS strings of a program (static, stack, tight, decoded), strings of other
+#               binary files, and strings of files extracted from msi / msix packages
+#   macro     = Office VBA / XLM macro code
+#   script    = the script file itself (and text files extracted from msi / msix packages)
+#   decoded   = text decoded from base64 / -EncodedCommand
+#   pdf_js    = JavaScript found in a PDF
+#   lnk       = shortcut target and arguments
+#
+# Patterns: a plain string = case-insensitive text; {regex: ...} = a regular expression.
+# min_distinct: how many DIFFERENT patterns must be found (default 1).
+# all_groups: every group must have at least one match (instead of patterns).
+
+severity_by_strength:
+  strong: medium
+  weak: info
+
+# capa rule namespaces counted as evasion (prefix match).
+capa_namespaces:
+  - {prefix: "anti-analysis/anti-vm", strength: strong, mitre: [T1497.001]}
+  - {prefix: "anti-analysis/anti-emulation", strength: strong, mitre: [T1497]}
+  - {prefix: "anti-analysis/anti-debugging", strength: weak, mitre: [T1622]}
+
+# capa rules whose NAME contains this text (case-insensitive), whatever the namespace.
+capa_rule_names:
+  - {contains: "sandbox", strength: strong, mitre: [T1497.001]}
+  - {contains: "virtual machine", strength: strong, mitre: [T1497.001]}
+
+# capa namespaces that mean "packed / cannot see the real code".
+limited_capa_namespaces: ["anti-analysis/packer", "internal/limitation"]
+
+# YARA rules in rules/yara/evasion.yar set meta.strength themselves.
+
+indicators:
+  # ---------------------------------------------------------------- strong
+  - id: VM_GUEST_PROCESSES
+    name: Looks for VM guest tool processes
+    strength: strong
+    mitre: [T1497.001]
+    patterns: [vmtoolsd.exe, vmwaretray.exe, vmwareuser.exe, vboxservice.exe, vboxtray.exe, vmsrvc.exe,
+               vmusrvc.exe, xenservice.exe, qemu-ga.exe, prl_tools.exe, prl_cc.exe, vmacthlp.exe]
+
+  - id: VM_REGISTRY_ARTIFACTS
+    name: Looks for VM registry keys / ACPI tables
+    strength: strong
+    mitre: [T1497.001]
+    patterns: ["VBOX__", "VirtualBox Guest Additions", "SOFTWARE\\VMware, Inc.\\VMware Tools",
+               "Services\\VBoxGuest", "Services\\VBoxSF", "Services\\VBoxMouse", "Services\\vmhgfs",
+               "Services\\vmmouse", "Services\\vmci", "HARDWARE\\ACPI\\DSDT\\VBOX", "HARDWARE\\ACPI\\FADT\\VBOX",
+               "HARDWARE\\ACPI\\RSDT\\VBOX"]
+    min_distinct: 1
+
+  - id: VM_DRIVER_FILES
+    name: Looks for VM driver or guest files
+    strength: strong
+    mitre: [T1497.001]
+    patterns: [vmmouse.sys, vmhgfs.sys, vm3dmp.sys, vmci.sys, VBoxMouse.sys, VBoxGuest.sys, VBoxSF.sys,
+               VBoxVideo.sys, vboxdisp.dll, vboxhook.dll, vboxogl.dll, vmGuestLib.dll, vm3dgl.dll]
+
+  - id: VM_MAC_PREFIX
+    name: Compares network card MAC address with VM vendors
+    strength: strong
+    mitre: [T1497.001]
+    patterns:
+      - {regex: "\\b(?:00[:-]0C[:-]29|00[:-]50[:-]56|00[:-]05[:-]69|00[:-]1C[:-]14|08[:-]00[:-]27|00[:-]16[:-]3E|00[:-]1C[:-]42|00[:-]15[:-]5D)\\b"}
+
+  - id: SANDBOX_DLLS
+    name: Looks for DLLs injected by sandboxes
+    strength: strong
+    mitre: [T1497.001]
+    patterns: [SbieDll.dll, cuckoomon.dll, cmdvrt32.dll, cmdvrt64.dll, api_log.dll, dir_watch.dll, snxhk.dll,
+               SxIn.dll, avghookx.dll, avghooka.dll, wpespy.dll, vmcheck.dll, dbghelp_sandbox.dll]
+
+  - id: ANALYSIS_TOOLS
+    name: Looks for analysis tool processes (two or more names)
+    strength: strong
+    mitre: [T1497.001, T1518.001]
+    min_distinct: 2
+    patterns: [procmon, procexp, wireshark, dumpcap, x64dbg, x32dbg, ollydbg, windbg, ida64, idaq, idag,
+               processhacker, fiddler, tcpview, pestudio, fakenet, immunitydebugger, regmon, filemon, autoruns,
+               sysmon, joeboxserver, joeboxcontrol, httpdebugger, "Process Explorer"]
+
+  - id: CPUID_HYPERVISOR_VENDOR
+    name: Compares the CPUID hypervisor vendor with known hypervisors
+    strength: strong
+    mitre: [T1497.001]
+    patterns:
+      - {regex: "VMwareVMware|KVMKVMKVM|XenVMMXenVMM|VBoxVBoxVBox|TCGTCGTCGTCG|Microsoft Hv| lrpepyh +vr|prl hyperv", case_sensitive: true}
+
+  - id: WMI_HARDWARE_WITH_VM_NAMES
+    name: Reads hardware details with WMI and compares them with VM product names
+    strength: strong
+    mitre: [T1497.001, T1047]
+    all_groups:
+      - [Win32_ComputerSystem, Win32_BIOS, Win32_DiskDrive, Win32_BaseBoard, Win32_VideoController,
+         Win32_PnPEntity, Win32_SystemEnclosure]
+      - [VMware, VirtualBox, "VBOX", QEMU, "Virtual Machine", Hyper-V, Parallels, Xen, KVM, Bochs]
+
+  - id: SANDBOX_ARTIFACT_NAMES
+    name: Checks for sandbox user / computer names or paths
+    strength: strong
+    mitre: [T1497.001]
+    min_distinct: 2
+    # Specific names only: generic words like "sandbox" or "malware" appear in normal programs too.
+    patterns: [maltest, "John Doe", cuckoo, "C:\\analysis", "C:\\insidetm", TEQUILABOOMBOOM, "Hong Lee",
+               "Peter Wilson", "WIN7-TRAPS", "FLARE-VM", "VM_COMMON_DIR"]
+
+  - id: LOCALRUN_TEST_MARKER
+    name: LocalRun evasion test marker
+    strength: strong
+    mitre: [T1497]
+    patterns: ["LOCALRUN-EVASION-TEST-STRONG"]
+
+  # ---------------------------------------------------------------- long sleeps
+  - id: LONG_SLEEP
+    name: Waits a long time before doing anything (sandbox timeout)
+    type: sleep
+    weak_seconds: 60        # at least this long: weak
+    strong_seconds: 300     # at least this long: strong
+    mitre: [T1497.003]
+    sources: [script, decoded, macro, pdf_js, lnk]
+    patterns:
+      - {regex: "Start-Sleep\\s+(?:-s(?:econds)?\\s+)?(\\d+)\\b(?!\\s*-m)", unit: s}
+      - {regex: "Start-Sleep\\s+-m(?:illiseconds)?\\s+(\\d+)", unit: ms}
+      - {regex: "\\[(?:System\\.)?Threading\\.Thread\\]::Sleep\\(\\s*(\\d+)", unit: ms}
+      - {regex: "WScript\\.Sleep\\s*\\(?\\s*(\\d+)", unit: ms}
+      - {regex: "\\btimeout(?:\\.exe)?\\s+/t\\s+(\\d+)", unit: s}
+      - {regex: "\\bping(?:\\.exe)?\\s+(?:-n|/n)\\s+(\\d+)\\s+127\\.0\\.0\\.1", unit: s}
+      - {regex: "\\bping(?:\\.exe)?\\s+127\\.0\\.0\\.1\\s+(?:-n|/n)\\s+(\\d+)", unit: s}
+      - {regex: "\\bchoice\\s+.*?/t\\s+(\\d+)", unit: s}
+      - {regex: "(?<![\\w.])Sleep\\s*\\(?\\s*(\\d{4,})", unit: ms}
+      - {regex: "setTimeout\\s*\\(.*?,\\s*(\\d{4,})\\s*\\)", unit: ms}
+
+  # ---------------------------------------------------------------- weak
+  - id: WMI_HARDWARE_QUERY
+    name: Reads hardware details with WMI (also done by inventory software)
+    strength: weak
+    mitre: [T1082]
+    patterns: [Win32_PortConnector, MSAcpi_ThermalZoneTemperature, Win32_CacheMemory, Win32_Fan,
+               Win32_ComputerSystem, Win32_BIOS, Win32_DiskDrive, Win32_PhysicalMemory, SystemBiosVersion,
+               VideoBiosVersion]
+
+  - id: DEBUGGER_CHECK
+    name: Checks for a debugger (most compiled programs do this)
+    strength: weak
+    mitre: [T1622]
+    patterns: [IsDebuggerPresent, CheckRemoteDebuggerPresent, NtQueryInformationProcess, OutputDebugString,
+               BeingDebugged, NtSetInformationThread, ProcessDebugPort, ProcessDebugObjectHandle]
+
+  - id: TIMING_CHECK
+    name: Measures time (can detect slow analysis machines)
+    strength: weak
+    mitre: [T1497.003]
+    patterns: [GetTickCount, QueryPerformanceCounter, NtDelayExecution, timeGetTime, GetSystemTimeAsFileTime]
+
+  - id: USER_ACTIVITY_CHECK
+    name: Checks for user activity (mouse / input)
+    strength: weak
+    mitre: [T1497.002]
+    patterns: [GetLastInputInfo, GetCursorPos, GetAsyncKeyState]
+
+  - id: RESOURCE_CHECK
+    name: Checks CPU count, memory or disk size
+    strength: weak
+    mitre: [T1497.001]
+    patterns: [GlobalMemoryStatusEx, NumberOfProcessors, TotalPhysicalMemory, GetDiskFreeSpaceEx,
+               IOCTL_DISK_GET_LENGTH_INFO, "Win32_LogicalDisk"]
